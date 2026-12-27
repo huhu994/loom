@@ -480,19 +480,22 @@ def _register_add(ssub: Any) -> None:
     _kind_option(p_add)
     _rating(p_add)
     _tiering(p_add)
-    p_add.add_argument(
-        "--duplicate-reason",
-        default=None,
-        metavar="TEXT",
-        help=_DUPLICATE_REASON + "; a source with a shared credential only",
-    )
+    _duplicate_reason(p_add, "; a source with a shared credential only")
     p_add.set_defaults(func=_cmd_add)
 
 
-_DUPLICATE_REASON = (
-    "Why the source is kept beside another registration of the same upstream, at most 200 "
-    "characters, shown by inspect"
-)
+def _duplicate_reason(p: argparse.ArgumentParser, tail: str) -> None:
+    """`--duplicate-reason` of `add` and `update`, its help ending with `tail`."""
+    # Loaded with the parser tree already: no start of `loom` loads more for it.
+    from server.knowledge.domain.sources import DUPLICATE_REASON_CHARS
+
+    p.add_argument(
+        "--duplicate-reason",
+        default=None,
+        metavar="TEXT",
+        help="Why the source is kept beside another registration of the same upstream, at "
+        f"most {DUPLICATE_REASON_CHARS} characters, shown by inspect{tail}",
+    )
 
 
 # The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
@@ -805,12 +808,7 @@ def _register_update(ssub: Any) -> None:
     )
     _tiering(p_update, update=True)
     _unfurling(p_update)
-    p_update.add_argument(
-        "--duplicate-reason",
-        default=None,
-        metavar="TEXT",
-        help=_DUPLICATE_REASON + "; '' clears it. A namespace admin's, given alone.",
-    )
+    _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
 
 

@@ -33,7 +33,7 @@ from server.knowledge.app import (
     source_sync_notion,
     writes,
 )
-from server.knowledge.domain import convert, mining
+from server.knowledge.domain import convert, failures, mining
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
@@ -861,24 +861,22 @@ def test_a_child_page_is_a_document_of_its_own(world: _Store) -> None:
     assert _detail(world)["child_pages"] == {}
 
 
-class _CoversPages:
+class _CoversPages(source_covering.Cover):
     """A connected turn's cover, which covers the pages at `uris` alone."""
 
     def __init__(self, *uris: str) -> None:
+        super().__init__(_source(), "")
         self.uris = set(uris)
-        self.covered = 0
-        self.left: list[str] = []
 
     async def prefetch(self, uris: Any, *, credential: Any = "") -> None:
         return None
 
     async def covers(self, uri: str) -> bool:
-        self.covered += uri in self.uris
         return uri in self.uris
 
 
 def _covered_run(world: _Store, cover: _CoversPages) -> None:
-    with source_covering.bound(cover):  # type: ignore[arg-type]
+    with source_covering.bound(cover):
         _run()
 
 
@@ -928,6 +926,36 @@ def test_a_covered_page_past_its_request_bound_keeps_its_children_until_it_chang
     world.requests.clear()
     _covered_run(world, cover)
     assert f"/blocks/{PAGE}/children" not in _paths(world)
+
+
+def test_a_covered_page_whose_blocks_keep_failing_is_given_up_and_keeps_its_children(
+    world: _Store,
+) -> None:
+    """Fails when a covered page's block read that may pass fails every turn: nothing
+    gives the page up, so a connected turn never ends ok and never writes the listing
+    row its per-item reads need."""
+    _only_the_page(world)
+    world.blocks[PAGE] = [_para("Parent."), _child_page(CHILD)]
+    world.pages[CHILD] = _page(CHILD, "2026-01-04T00:00:00.000Z", parent_of=_under(PAGE))
+    cover = _CoversPages(_uri(world, PAGE))
+    _covered_run(world, cover)
+    world.pages[PAGE] = {**world.pages[PAGE], "last_edited_time": "2026-01-05T00:00:00.000Z"}
+    world.answers[f"/blocks/{PAGE}/children"] = httpx.Response(502)
+    # It waits as a fetched page does: charged a pass a turn, its child still listed.
+    for passes in range(1, failures.GIVE_UP_PASSES):
+        _covered_run(world, cover)
+        detail = _detail(world)
+        assert detail["status"] == "failed" and detail["child_pages"] == {CHILD: PAGE}
+        assert detail["file_waits"][PAGE][1:] == [passes, "http_502"]
+    _covered_run(world, cover)
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("ok", "")
+    assert detail["child_pages"] == {CHILD: PAGE} and _uri(world, CHILD) in world.docs
+    # Given up on its revision, its blocks are not read again until it changes.
+    world.requests.clear()
+    _covered_run(world, cover)
+    assert f"/blocks/{PAGE}/children" not in _paths(world)
+    assert f"/pages/{CHILD}" in _paths(world) and _detail(world)["status"] == "ok"
 
 
 def test_a_poll_turn_keeps_a_child_page_written_after_the_pass_read(

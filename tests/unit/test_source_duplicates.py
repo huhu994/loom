@@ -270,7 +270,7 @@ def test_the_cli_sends_the_reason_alone_on_update(
 def test_inspect_prints_covered_and_each_overlap(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from server.cli.knowledge_source_inspect import HIDDEN_OVERLAP
+    from server.knowledge.domain.sources import HIDDEN_REGISTRATION
     from tests.unit.knowledge_source_cli import answer_every_call, run_source
 
     answer = KnowledgeSourceInspectOutput(
@@ -288,7 +288,7 @@ def test_inspect_prints_covered_and_each_overlap(
     out = capsys.readouterr().out.splitlines()
     assert "covered: 12" in out and "duplicate_reason: support only" in out
     at = out.index("overlaps: 2")
-    assert out[at + 1 : at + 3] == ["  eng/wiki\t9 items", f"  {HIDDEN_OVERLAP}\t2 items"]
+    assert out[at + 1 : at + 3] == ["  eng/wiki\t9 items", f"  {HIDDEN_REGISTRATION}\t2 items"]
 
 
 # ---- connected accounts ----

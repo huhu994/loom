@@ -4,14 +4,17 @@ items that copy admits its owner to, and an add of a registered tenant warns
 
 A defect these fail on: a copy covering an owner who does not read its namespace, or one
 a read withholds; a failed read that covers; a second central source of one namespace
-that hides the first's copies; a listing page decided an address at a time; and a
-covered copy retired outside the pass bound or past a legal hold."""
+that hides the first's copies; a listing page decided an address at a time; an item
+the gate keeps out counted covered; and a covered copy retired outside the pass bound or
+past a legal hold."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,7 +28,11 @@ from server.knowledge.app import (
     mirrors,
     source_access,
     source_covering,
+    source_gate,
     source_sync,
+    source_sync_connected,
+    source_sync_linear,
+    source_sync_mirror,
 )
 from server.knowledge.domain import access_list, modes
 from server.knowledge.domain.connected_accounts import ConnectedAccount
@@ -171,7 +178,6 @@ async def test_a_collection_wide_copy_covers_an_owner_whose_grants_read_its_name
     cover = await _cover()
     assert await cover.covers(_uri("https://linear.app/acme/issue/a"))
     assert not await cover.covers(_uri("https://linear.app/acme/issue/b"))
-    assert cover.covered == 1
 
 
 async def test_no_role_on_the_central_namespace_covers_nothing(world: _World) -> None:
@@ -204,7 +210,6 @@ async def test_a_failed_copy_read_covers_nothing_that_pass(world: _World) -> Non
     cover = await _cover()
     world.fail.add("evidence")
     assert not await cover.covers(_uri("https://linear.app/acme/issue/a"))
-    assert cover.covered == 0
 
 
 @pytest.mark.parametrize(
@@ -284,7 +289,7 @@ async def test_a_page_of_addresses_is_decided_in_one_read_per_parameter(world: _
     await cover.prefetch(_uri(a) for a in addresses)
     assert len(world.reads) == 3  # 500 addresses a decision
     hits = [await cover.covers(_uri(a)) for a in addresses]
-    assert sum(hits) == 1_000 and cover.covered == 1_000
+    assert sum(hits) == 1_000
     assert len(world.reads) == 3  # every address was decided by the prefetch
 
 
@@ -412,15 +417,22 @@ async def test_the_warning_names_only_registrations_the_caller_reads(
     assert await source_covering.warning_for(ORG, "linear:org-9") is None
 
 
-class _Covers:
+async def test_a_second_chat_source_of_one_team_warns_of_nothing(world: _World) -> None:
+    """Sources of one chat team each read the channels they name, as several may in one
+    namespace: a second one duplicates nothing, so its add answers no warning."""
+    team = dataclasses.replace(WIDE, kind="slack", source_id="s", tenant_key="slack:T0TEAM01")
+    world.sources = [team]
+    assert await source_covering.registrations_of(ORG, "slack:T0TEAM01") == [team]
+    assert await source_covering.warning_for(ORG, "slack:T0TEAM01") is None
+
+
+class _Covers(source_covering.Cover):
     """A cover that covers every address it is asked about."""
 
     def __init__(self) -> None:
-        self.covered = 0
-        self.left: list[str] = []
+        super().__init__(PERSON, TENANT)
 
     async def covers(self, uri: str) -> bool:
-        self.covered += 1
         return True
 
 
@@ -444,7 +456,7 @@ async def test_a_covered_item_is_never_fetched_and_its_stored_copy_is_left_to_re
     f = {"id": "page-a", "modifiedTime": "2026-11-30T00:00:00.000Z"}
     prior = {"source_uri": uri, "source_revision": "2026-11-01T00:00:00.000Z"} if stored else None
     run, turn, cover = _pass(), source_sync.TurnResult(), _Covers()
-    with source_covering.bound(cover):  # type: ignore[arg-type]
+    with source_covering.bound(cover):
         assert await source_sync.sync_item(PERSON, f, uri, prior, run, turn, fetch)
     assert cover.left == ([uri] if stored else [])
     assert turn.addresses_touched == ({uri} if stored else set())
@@ -464,7 +476,7 @@ async def test_a_covered_item_s_own_read_costs_one_of_the_pass_bound() -> None:
     uri = _uri("https://linear.app/acme/issue/a")
     f = {"id": "page-a", "modifiedTime": "2026-11-30T00:00:00.000Z"}
     run, turn, cover = _pass(left=1), source_sync.TurnResult(), _Covers()
-    with source_covering.bound(cover):  # type: ignore[arg-type]
+    with source_covering.bound(cover):
         assert await source_sync.sync_item(
             PERSON, f, uri, None, run, turn, fetch, read_covered=read_covered
         )
@@ -473,6 +485,46 @@ async def test_a_covered_item_s_own_read_costs_one_of_the_pass_bound() -> None:
             PERSON, f, uri, None, run, turn, fetch, read_covered=read_covered
         )
     assert reads == ["children"] and run.left == 0 and turn.cut
+
+
+class _KeepsOut:
+    """A turn's gate whose exclusion rule matches every item."""
+
+    def __init__(self) -> None:
+        self.out: list[tuple[str, str, Any]] = []
+        self.final: list[bool] = []
+
+    def check(self, meta: Any, *, final: bool = True) -> str:
+        self.final.append(final)
+        return "rule-1"
+
+    def kept(self, reason: str, meta: Any, *, prior: Any = None) -> None:
+        self.out.append((reason, meta.item_id, prior))
+
+
+async def test_an_item_the_gate_keeps_out_is_neither_covered_nor_read() -> None:
+    """Fails when the cover decides before the gate: a covered item an exclusion rule
+    matches is counted covered, its stored copy retired as a scope change, and a page's
+    blocks are read although the gate promises it is never fetched."""
+
+    async def fetch() -> str:
+        raise AssertionError("a kept-out item is not fetched")
+
+    async def read_covered() -> str:
+        raise AssertionError("a kept-out item is not read for its children")
+
+    uri = _uri("https://linear.app/acme/issue/a")
+    f = {"id": "page-a", "modifiedTime": "2026-11-30T00:00:00.000Z"}
+    prior = {"source_uri": uri, "source_revision": "2026-11-01T00:00:00.000Z"}
+    run, turn, cover, gate = _pass(), source_sync.TurnResult(), _Covers(), _KeepsOut()
+    with source_covering.bound(cover), source_gate.bound(gate):  # type: ignore[arg-type]
+        assert await source_sync.sync_item(
+            PERSON, f, uri, prior, run, turn, fetch, read_covered=read_covered
+        )
+    # Recorded in kept_out, its stored copy noted for the rule's removal, checked as an
+    # item nothing is written for.
+    assert gate.out == [("rule-1", "page-a", prior)] and gate.final == [False]
+    assert (cover.covered, cover.left, run.left) == (0, [], 5)
 
 
 class _Retiring:
@@ -519,6 +571,41 @@ async def test_unread_holds_retire_no_covered_copy(monkeypatch: pytest.MonkeyPat
     uri = _uri("https://linear.app/acme/issue/a")
     await source_sync.retire_left(HOMED, [uri], _pass(), turn, mechanism="scope_change")
     assert fake.pages == [] and turn.removed == 0
+
+
+@pytest.mark.parametrize("complete", [True, False], ids=["every_item", "stopped_short"])
+async def test_a_connected_turn_counts_its_covered_items_once_it_handled_every_one(
+    monkeypatch: pytest.MonkeyPatch, complete: bool
+) -> None:
+    """Fails when a turn that fails or stops short writes its own count: the stored one
+    drops to what it reached, 0 for a turn refused before its listing, and inspect and
+    Connected accounts hide it until a later turn counts again."""
+    left: list[list[str]] = []
+
+    @contextlib.asynccontextmanager
+    async def in_mirror(src: KnowledgeSource, state: Any) -> AsyncIterator[Any]:
+        yield HOMED, dict(DETAIL), ""
+
+    async def native_turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        cover = source_covering.current()
+        assert cover is not None
+        for n in range(3):
+            cover.leave(_uri(f"https://linear.app/acme/issue/{n}"))
+        result = source_sync.TurnResult()
+        if not complete:
+            result.mark(source_sync.TurnMark.PASS_BOUND, bound="documents")
+        return result
+
+    async def retire_left(src: KnowledgeSource, uris: list[str], *_a: Any, **_kw: Any) -> None:
+        left.append(list(uris))
+
+    monkeypatch.setattr(source_sync_mirror, "in_mirror", in_mirror)
+    monkeypatch.setattr(source_sync_linear, "turn", native_turn)
+    monkeypatch.setattr(source_sync, "retire_left", retire_left)
+    result = await source_sync_connected.turn(PERSON, {}, _pass())
+    assert result.kind_state.get("covered") == (3 if complete else None)
+    # Its tenant is kept and its covered copies retired either way.
+    assert result.kind_state["tenant_key"] == TENANT and len(left[0]) == 3
 
 
 def _clocks(age_s: float, bound_s: int = 7_200) -> tuple[datetime, str]:

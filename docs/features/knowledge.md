@@ -3877,11 +3877,11 @@ with the link does not count, so such an item stays in the owner's source. The o
 reads a covered item through the shared source; its copy in the connected source is
 retired, and stored again at the next pass once the shared source stops holding it or
 stops admitting the owner. `knowledge.source.inspect` answers the count to the owner as
-`covered` once a pass counted it, which the source's Coverage section and Settings →
-Connected accounts show as Covered when it is above 0.
+`covered` once a pass that handled every item counted it, which the source's Coverage
+section and Settings → Connected accounts show as Covered when it is above 0.
 
-Adding a shared source of a workspace another active shared source already reads stores
-the source and answers a warning, a dry run's too:
+Adding a shared page store or tracker source of a workspace another active shared source
+already reads stores the source and answers a warning, a dry run's too:
 
 ```json
 {
@@ -3900,7 +3900,9 @@ A registration in a namespace the caller does not read is counted in `hidden` an
 "another registration (an org admin can see where)". `duplicate_reason` records why both
 are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
 an update, and `''` clears it. Inspect's `overlaps` counts the items the source and each
-other registration of its workspace both hold, as its last pass counted them.
+other registration of its workspace both hold, as its last pass counted them. A chat
+source's add does not warn, since sources of one chat workspace each read the channels
+they name, but its overlaps are counted all the same.
 
 ```bash
 loom knowledge source add --namespace team --name wiki --kind notion \

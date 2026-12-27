@@ -5355,7 +5355,7 @@ export interface ConnectionEntry {
   account_email?: string | null;
   scopes?: string[];
   connect_url: string;
-  /** The items the caller's connected sources of this provider did not store at their last passes because a shared source of the same upstream holds them and admits  */
+  /** The items the caller's connected sources of this provider did not store at their last complete passes because a shared source of the same upstream holds them an */
   covered?: number | null;
 }
 

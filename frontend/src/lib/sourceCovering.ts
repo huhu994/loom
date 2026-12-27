@@ -40,8 +40,9 @@ export const DUPLICATE_REASON_HINT =
 /** The Coverage section's label of a connected source's covered items. */
 export const COVERED_LABEL = "Covered";
 
-/** A connected source's covered items in words: those its last pass did not store because a
- *  shared source of the same workspace holds them and lets the owner read them there. */
+/** A connected source's covered items in words: those its last complete pass did not store
+ *  because a shared source of the same workspace holds them and lets the owner read them
+ *  there. */
 export function coveredWords(n: number): string {
   return `${fmtInt(n)} ${n === 1 ? "item" : "items"} readable through a shared source of the same workspace, not stored again`;
 }

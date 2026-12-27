@@ -598,8 +598,9 @@ async def _covered_children(t: _Turn, f: dict[str, Any]) -> str:
     its children are recorded and listed in this turn as a fetched page's are, so one the
     central copy does not hold is still synced. Its revision is recorded once read, or
     once its blocks are refused or past their bound, which keeps the children it held as
-    a given-up page does; any other failure fails the turn, and the next turn reads it
-    again. `stop` once a rate limit or a refused token ended the turn."""
+    a given-up page does; any other failure waits as a fetched page's does (`sync.wait`,
+    `waiting`), so the page keeps its children while it waits and once its read is given
+    up. `stop` once a rate limit or a refused token ended the turn, or the wait stops it."""
     try:
         blocks = await notion.page_blocks(t.token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
     except notion.TooLarge:
@@ -609,8 +610,7 @@ async def _covered_children(t: _Turn, f: dict[str, Any]) -> str:
             fail_turn(t.result, e)
             return "stop"
         if not e.refused:
-            t.result.fail("failed", sync.client_error(e))
-            return ""
+            return sync.wait(f, t.result, sync.vendor_reason(e), sync.client_error(e))
         blocks = None
     t.covered[f["id"]] = f["modifiedTime"]
     if blocks is not None:

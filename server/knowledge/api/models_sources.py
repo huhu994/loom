@@ -3569,7 +3569,8 @@ class KnowledgeSourceMiningOptions(ClosedModel):
 
 _DUPLICATE_REASON = (
     "Why the source is kept beside another registration of the same upstream (a second "
-    "permission path, a segment of its readers), at most 200 characters, shown by inspect"
+    f"permission path, a segment of its readers), at most {DUPLICATE_REASON_CHARS} "
+    "characters, shown by inspect"
 )
 # A reason as sent, stripped before its length is checked, so blanks are never stored.
 _Reason = Annotated[
@@ -3777,15 +3778,6 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
 # The code of the warning an add answers when an active registration of its source's
 # upstream tenant exists anywhere in the org.
 ALREADY_REGISTERED: Final = "already_registered"
-# How a registration in a namespace the caller does not read is named.
-HIDDEN_REGISTRATION = "another registration (an org admin can see where)"
-
-
-def hidden_words(n: int) -> str:
-    """How `n` registrations in namespaces the caller does not read are named."""
-    if n == 1:
-        return HIDDEN_REGISTRATION
-    return f"{n} other registrations (an org admin can see where)"
 
 
 class KnowledgeSourceRegistration(BaseModel):
@@ -4853,9 +4845,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
     # Of a connected page store or tracker source, to its owner whose standing holds: the
-    # items its last pass did not store because a central copy of the same upstream holds
-    # them and admits the owner, who reads them there. None before a pass counted them, to
-    # anyone else and for any other source.
+    # items its last complete pass did not store because a central copy of the same
+    # upstream holds them and admits the owner, who reads them there. None before such a
+    # pass counted them, to anyone else and for any other source.
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a

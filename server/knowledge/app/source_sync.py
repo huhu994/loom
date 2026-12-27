@@ -3199,10 +3199,8 @@ async def sync_item(
     address of its kind's form (`https://`, or `slack://` for a slack turn) is
     unconverted; in a connected turn, one a central copy covers for the source's owner
     (`source_covering.current`) is never fetched, and its stored copy is left to the
-    turn's retirement after its listing (`retire_left`); `read_covered`, a kind's own
-    read of such an item (a page's child pages), costs one of the pass bound as a fetch
-    does, is not sent once fetches stop, and answers `stop` when the turn must stop
-    listing; one whose stored copy has this
+    turn's retirement after its listing (`_left_to_cover`), with `read_covered`, a kind's
+    own read of it (a page's child pages); one whose stored copy has this
     revision and address is skipped (`unchanged_copy`); one a required regression suite
     holds at this revision, and has not released, is counted and skipped, with no fetch
     (`hold_for_checks`); one given up on this revision is unconverted; a new one past the
@@ -3221,7 +3219,8 @@ async def sync_item(
     edit).
     In a gated turn, right after the address check, an item the gate keeps out (past the
     source's retention, or matched by an exclusion rule) is recorded in `kept_out` and
-    never fetched or written; `meta` is the listing's own description of it, else
+    never fetched, written or covered; one covered, never written, is checked as an
+    unchanged one is; `meta` is the listing's own description of it, else
     `source_gate.meta_of`. Just before the fetch the gate rereads the rules when their
     version moved, so a rule saved during the turn keeps the item out (rules that cannot
     be read fail the turn). No fetch is sent once the pass bound is spent or a dependency
@@ -3233,24 +3232,13 @@ async def sync_item(
         turn.unconverted_for("no_address")
         _forget_held(turn, file_id)  # nothing is written under no address
         return True
-    if (cover := source_covering.current()) is not None and await cover.covers(uri):
-        # Read through the central copy that covers it: never fetched or written here, and
-        # a copy stored before is retired after the listing (`retire_left`), touched now so
-        # nothing else in the turn handles it.
-        if prior is not None:
-            cover.left.append(prior["source_uri"])
-            turn.addresses_touched.add(prior["source_uri"])
-        turn.waits.pop(file_id, None)
-        _forget_held(turn, file_id)
-        if read_covered is None:
-            return True
-        if _fetches_stopped(run, turn):
-            return False
-        run.left -= 1
-        return await read_covered() != "stop"
     unchanged = unchanged_copy(prior, revision, uri, refetch=refetch)
-    if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
+    cover = source_covering.current()
+    covered = cover is not None and await cover.covers(uri)
+    if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged or covered, meta=meta):
         return True  # never fetched, never written, none of the pass bound
+    if cover is not None and covered:
+        return await _left_to_cover(src, f, prior, run, turn, cover, read_covered)
     if unchanged:
         turn.unchanged += 1
         turn.waits.pop(file_id, None)
@@ -3307,6 +3295,44 @@ async def sync_item(
     if outcome == "stop":
         return False
     await _settle_fetched(src, file_id, uri, prior, run, turn, outcome)
+    return True
+
+
+async def _left_to_cover(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    prior: dict[str, str] | None,
+    run: Pass,
+    turn: TurnResult,
+    cover: source_covering.Cover,
+    read_covered: Callable[[], Awaitable[str]] | None,
+) -> bool:
+    """`sync_item` of an item `cover` covers: counted, never fetched or written, and its
+    stored copy touched, so nothing else in the turn handles it, and retired after the
+    listing (`retire_left`). `read_covered`, a kind's own read of it, costs one of the
+    pass bound as a fetch does, is not sent once fetches stop or while the item is given
+    up on this revision, and keeps the item's wait as a fetch does: a failure that may
+    pass is charged (`wait`) and, past its passes, gives the read up until the item
+    changes. False when the turn must stop listing."""
+    file_id = str(f["id"])
+    stored = prior["source_uri"] if prior is not None else ""
+    cover.leave(stored)
+    if stored:
+        turn.addresses_touched.add(stored)
+    _forget_held(turn, file_id)
+    if read_covered is None:
+        turn.waits.pop(file_id, None)
+        return True
+    if failures.given_up(_waiting(turn, f)):
+        return True  # what its last read found stays until it changes
+    if _fetches_stopped(run, turn):
+        return False
+    run.left -= 1
+    outcome = await streak_checked(src, turn, await read_covered())
+    if outcome == "stop":
+        return False
+    if outcome != "waiting":
+        turn.waits.pop(file_id, None)
     return True
 
 

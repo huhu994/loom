@@ -37,9 +37,9 @@ class ConnectionEntry(BaseModel):
         default=None,
         description=(
             "The items the caller's connected sources of this provider did not store at "
-            "their last passes because a shared source of the same upstream holds them and "
-            "admits the caller, who reads them there; null before any of them counted, and "
-            "when the counts could not be read."
+            "their last complete passes because a shared source of the same upstream holds "
+            "them and admits the caller, who reads them there; null before any of them "
+            "counted, and when the counts could not be read."
         ),
     )
 

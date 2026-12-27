@@ -2997,24 +2997,29 @@ copy covers it:
 A group, domain or link share on a per-item copy admits no owner here, so such an item
 stays the owner's own copy. A read that fails covers nothing that pass, and the owner
 keeps their copy. Every one of these reads is a decision read, sequential and with the
-query condition cache off. A covered item is not fetched, and the turn counts it in its
-sync state (`covered`). A covered page store page is still read for the child pages it
-holds, once a revision and at the cost of one of the pass bound, and is neither converted
-nor written, so a child page no central copy holds is stored all the same; the revision
-read is kept in the sync state (`covered_pages`). The copies of covered items the source
-stored are retired after its listing as items that left the source's scope
-(`scope_change`), a page at a time within the pass bound; a copy a legal hold keeps stays,
-and unread holds retire none, so the next pass decides it again. The check runs at every
-pass, so an item the central copy retires, or stops admitting the owner to, is stored
-again at the next pass. A turn decides the addresses of each listing page it holds, up to
-500 at a time, before it handles them, in as few statements as a parameter carries for
-every central copy together: a page store's listing and a tracker's project documents. An
-address found otherwise, such as a page store's child page, is decided alone.
+query condition cache off. An item the source's retention or exclusion rules keep out is
+recorded as kept out before it is asked about, and is never covered. A covered item is not
+fetched, and a turn that handled every listed item keeps the count in its sync state
+(`covered`); a turn that fails or stops short keeps the count before it. A covered page
+store page is still read for the child pages it holds, once a revision and at the cost of
+one of the pass bound, and is neither converted nor written, so a child page no central
+copy holds is stored all the same; the revision read is kept in the sync state
+(`covered_pages`). A read that fails for a reason that may pass waits as a fetch does and
+is given up after as many passes, and the page keeps the child pages it held meanwhile.
+The copies of covered items the source stored are retired after its listing as items
+that left the source's scope (`scope_change`), a page at a time within the pass bound; a
+copy a legal hold keeps stays, and unread holds retire none, so the next pass decides it
+again. The check runs at every pass, so an item the central copy retires, or stops
+admitting the owner to, is stored again at the next pass. A turn decides the addresses of
+each listing page it holds, up to 500 at a time, before it handles them, in as few
+statements as a parameter carries for every central copy together: a page store's
+listing and a tracker's project documents. An address found otherwise, such as a page
+store's child page, is decided alone.
 
 `knowledge.source.inspect` answers `covered` to the owner of a connected page store or
-tracker source once a turn counted it. The source card's Coverage section shows it as
-Covered when it is above 0, and Settings → Connected accounts shows the sum for each
-provider (`connection.list`'s `covered`), each read from the sync state under the
+tracker source once a complete turn counted it. The source card's Coverage section shows
+it as Covered when it is above 0, and Settings → Connected accounts shows the sum for
+each provider (`connection.list`'s `covered`), each read from the sync state under the
 namespace's live mirror where the turns write it.
 
 An add of a shared source whose tenant another active central source holds stores the
@@ -3023,7 +3028,9 @@ each such registration whose namespace the caller reads, and counts the others a
 "another registration (an org admin can see where)". `duplicate_reason`, at most 200
 characters, records why both are kept: it is sent with the add, or alone in a
 `knowledge.source.update` by a namespace admin, where `''` clears it, and inspect shows
-it.
+it. A chat source's add warns of nothing: sources of one team each read the channels they
+name, several of them in one namespace too, so a second one is no duplicate. The items two
+of them both hold are still counted, as below.
 
 After a turn that ended a full listing (a full and complete turn, or one that finished a
 page store's workspace walk or a chat source's channel walk), a connected or central

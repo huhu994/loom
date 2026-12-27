@@ -1,7 +1,8 @@
 """Covering: a person's connected source stores no item that an active central source of
 the same upstream tenant holds while that central copy admits the person, and an add of
-a tenant already registered warns (docs/architecture/document-sources.md, "Covered
-items and duplicate registrations").
+a tenant already registered warns, but for a chat source, whose sources of one team each
+read the channels they name (docs/architecture/document-sources.md, "Covered items and
+duplicate registrations").
 
 A source's tenant (`tenant_key`) is `<kind>:<tenant id>`: the tenant its upstream reports
 to the credential (a page store's workspace, a tracker's organization, a chat workspace's
@@ -56,7 +57,6 @@ from server.knowledge.api.models_sources import (
     ALREADY_REGISTERED,
     KnowledgeSourceRegistration,
     KnowledgeSourceWarning,
-    hidden_words,
 )
 from server.knowledge.app import copy_freshness, source_access
 from server.knowledge.domain import access_list
@@ -68,6 +68,7 @@ from server.knowledge.domain.sources import (
     TENANT_KEY,
     KnowledgeSource,
     copy_tag,
+    hidden_words,
     is_worker_source,
     mirror_synced,
     mirror_uri_suffix,
@@ -86,8 +87,12 @@ log = logging.getLogger("loom.knowledge.source_covering")
 TENANT_KINDS = frozenset({"notion", "linear", "slack"})
 # Addresses one covering decision asks about together.
 PAGE = 500  # not a setting: a bound on one decision's reads
-# The sync-state key of the items a connected turn left to a central copy: replaced each
-# turn, as `knowledge.source.inspect` shows it.
+# The kinds whose sources of one tenant each read the channels they name
+# (`slack_sources`): a second one is no duplicate, so its add warns of none, and the items
+# two of them both hold are still counted (`overlap`).
+_CHANNEL_KINDS = frozenset({"slack"})
+# The sync-state key of the items a connected turn left to a central copy: replaced by
+# each turn that handled every listed item, as `knowledge.source.inspect` shows it.
 COVERED_KEY = "covered"
 # The sync-state key of a connected source's tenant, once known.
 TENANT_STATE = TENANT_KEY
@@ -173,8 +178,10 @@ async def registrations_of(org: str, tenant: str) -> list[KnowledgeSource]:
 
 async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
     """The `already_registered` warning of an add of `tenant`, None when no active
-    registration holds it: each registration in a namespace the caller reads by its
-    namespace and name, the others only counted."""
+    registration holds it or its kind reads channels (`_CHANNEL_KINDS`): each registration
+    in a namespace the caller reads by its namespace and name, the others only counted."""
+    if tenant.partition(":")[0] in _CHANNEL_KINDS:
+        return None
     others = await registrations_of(org, tenant)
     if not others:
         return None
@@ -236,15 +243,20 @@ class Cover:
             await self._decide(page)
 
     async def covers(self, uri: str) -> bool:
-        """Whether a central copy covers the item at the copy address `uri`; counted."""
+        """Whether a central copy covers the item at the copy address `uri`."""
         await self._load("")
         if not self._centrals:
             return False
         if uri not in self._decided:
             await self._decide((uri,))
-        hit = self._decided[uri]
-        self.covered += hit
-        return hit
+        return self._decided[uri]
+
+    def leave(self, stored: str) -> None:
+        """Count an item the turn leaves to a central copy; `stored`, the address of the
+        copy the source stored of it ('' for none), is retired after the listing."""
+        self.covered += 1
+        if stored:
+            self.left.append(stored)
 
     async def _load(self, credential: Credential) -> None:
         """Read once which central copies may cover for the owner, as the pass reads the

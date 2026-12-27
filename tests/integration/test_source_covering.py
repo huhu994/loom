@@ -121,7 +121,6 @@ async def test_a_pass_covers_what_a_central_copy_the_owner_reads_holds_and_none_
         uris = [mirror_uri(a, person.source_id) for a in addresses]
         await cover.prefetch(uris)
         covered = [uri for uri in uris if await cover.covers(uri)]
-        assert len(covered) == CENTRAL and cover.covered == CENTRAL
         assert covered == uris[:CENTRAL]
         # Revoked, the owner's grant reads nothing of the central namespace.
         await _grant(org, central.namespace, revoked=True)
