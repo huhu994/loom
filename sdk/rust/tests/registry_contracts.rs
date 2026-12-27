@@ -7405,6 +7405,21 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:access_rule"
     );
     assert_eq!(
+        encoded["covered"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:covered"
+    );
+    assert_eq!(
+        encoded["overlaps"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:overlaps"
+    );
+    assert_eq!(
+        encoded["duplicate_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:duplicate_reason"
+    );
+    assert_eq!(
         encoded["permission_evidence"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:permission_evidence"
@@ -7934,6 +7949,11 @@ fn knowledge_source_add() {
         encoded["mining_origin"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.add:mining_origin"
+    );
+    assert_eq!(
+        encoded["warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:warnings"
     );
 }
 #[test]

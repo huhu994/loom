@@ -8,6 +8,7 @@ import {
   UNREAD_FAILED,
   type KnowledgeSourceUnread,
 } from "../../lib/sourceUnread";
+import { COVERED_LABEL, coveredWords, HIDDEN_REGISTRATION } from "../../lib/sourceCovering";
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -466,5 +467,41 @@ describe("Coverage, Check a link", () => {
     show(DETAIL, ADMIN);
     await userEvent.setup().click(button()!);
     expect(await screen.findByRole("dialog", { name: "Check a link" })).toBeInTheDocument();
+  });
+});
+
+describe("Coverage: covered items and other registrations", () => {
+  // Fails when a connected source's owner is not told how many items a shared source
+  // already gives them, or when an overlap names a place the server left unnamed.
+  it("shows the covered count and each overlap, a hidden registration unnamed", async () => {
+    const detail: KnowledgeSourceDetail = {
+      ...DETAIL,
+      credential_mode: "connected",
+      covered: 12,
+      duplicate_reason: "support reads it apart",
+      overlaps: [
+        { namespace: "eng", name: "wiki", items: 9 },
+        { namespace: "", name: "", items: 1 },
+      ],
+    };
+    const { container } = show(detail, READER);
+    expect(screen.getByText(coveredWords(12))).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Items in common with other registrations" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["eng/wiki: 9 items in common", `${HIDDEN_REGISTRATION}: 1 item in common`]);
+    expect(screen.getByText("Kept for: support reads it apart")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows neither to a caller the details are hidden from, nor before a pass counted them", () => {
+    show({ ...DETAIL, overlaps: [{ namespace: "eng", name: "wiki", items: 9 }] }, READER, true);
+    expect(screen.queryByRole("heading", { name: /Also registered/ })).toBeNull();
+    cleanup();
+    show(DETAIL, READER);
+    expect(screen.queryByRole("heading", { name: /Also registered/ })).toBeNull();
+    expect(screen.queryByText(COVERED_LABEL)).toBeNull();
   });
 });

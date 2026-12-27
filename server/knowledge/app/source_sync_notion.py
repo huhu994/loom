@@ -51,7 +51,7 @@ from server.clients import notion
 from server.clients._checked_access import Credential
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
-from server.knowledge.app import mirror_readiness, native_write
+from server.knowledge.app import mirror_readiness, native_write, source_covering
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.domain import convert, failures
@@ -194,6 +194,10 @@ async def _turn(
     # re-reads delays no edit, and a cut turn leaves the oldest pages for the next.
     t.items = sync.newest_first(t.items)
     t.items.sort(key=lambda f: not _changed(f, stored.get(f["id"]), src))
+    # A connected turn decides which listed pages a central copy covers, a page at a time.
+    await source_covering.prefetch(
+        (sync.bound_source_uri(src, sync.source_uri_of(f)) for f in t.items), credential=token
+    )
     for f in t.items:  # a child found while syncing is appended and handled too
         if not await _sync_page(t, f, stored.get(f["id"]), run):
             break

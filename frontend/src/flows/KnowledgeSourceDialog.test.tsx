@@ -37,6 +37,7 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { DUPLICATE_REASON_LABEL } from "../lib/sourceCovering";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import {
@@ -218,6 +219,36 @@ describe("AddSourceDialog", () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a check of an upstream another source already reads does not say so, when
+  // typing the reason for keeping both throws the check away, or when Add does not send it.
+  it("warns of an upstream already registered and sends the reason for keeping both", async () => {
+    const warning = {
+      code: "already_registered",
+      message: "this upstream is already registered as eng/wiki",
+      registrations: [{ namespace: "eng", name: "wiki" }],
+      hidden: 0,
+    };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      warnings: [warning],
+    }));
+    renderAdd();
+    await fill();
+    expect(screen.queryByLabelText(DUPLICATE_REASON_LABEL)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(warning.message)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(DUPLICATE_REASON_LABEL), { target: { value: " a second path " } });
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(vi.mocked(addKnowledgeSource)).toHaveBeenCalledTimes(2));
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[1]?.[1];
+    expect(sent && sourceAddBody("acme", "x", sent, false)).toMatchObject({ duplicate_reason: "a second path" });
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
   });

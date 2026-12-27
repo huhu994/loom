@@ -170,9 +170,11 @@ from server.knowledge.app import (
     media_sources,
     mirror_readiness,
     mirrors,
+    overlap,
     private_sync,
     screening,
     source_controls,
+    source_covering,
     source_draw,
     source_freshness,
     source_gate,
@@ -1646,8 +1648,10 @@ async def _kind_turn(
     upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
     same budget; the links catch-up, which fetches nothing, follows on what the pass bound
     leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
-    items whose record the source wrote that read `pending`. Raises SourceGone, and
-    `mirror_readiness.NotServing` once readiness is not green (`_sync_turn`)."""
+    items whose record the source wrote that read `pending`; then its overlap with the
+    other registrations of its upstream is counted (`overlap.after_turn`). Raises
+    SourceGone, and `mirror_readiness.NotServing` once readiness is not green
+    (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1678,6 +1682,8 @@ async def _kind_turn(
             # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
+            # What it holds in common with the other registrations of its upstream.
+            await overlap.after_turn(src, turn, deadline=run.budget.stop_after)
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
         turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
@@ -3010,14 +3016,22 @@ async def _retire_or_defer(
     return 0, await _defer_retired(src, {uri: hit[uri]}, decided, pass_id)
 
 
-async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
+async def _retire_moved(
+    src: KnowledgeSource,
+    uri: str,
+    run: Pass,
+    turn: TurnResult,
+    *,
+    mechanism: Mechanism = "lookup",
+) -> None:
     """Retire the address a written document's item moved away from, as its lookup decided
-    (`_retire_or_defer`)."""
+    (`_retire_or_defer`), or the stored copy of an item that left the source's scope
+    (`mechanism`)."""
     turn.addresses_touched.add(uri)
     retired, deferred = await _retire_or_defer(
         src,
         uri,
-        document_removals.decided_for(src, "lookup"),
+        document_removals.decided_for(src, mechanism),
         run.pass_id,
         await turn_holds(src, turn),
     )
@@ -3183,9 +3197,12 @@ async def sync_item(
     """Handle one listed item (`f`: its `id` and its revision as `modifiedTime`) at
     address `uri`; False when the turn must stop listing. In order: an item with no
     address of its kind's form (`https://`, or `slack://` for a slack turn) is
-    unconverted; one whose stored copy has this revision and address is skipped
-    (`unchanged_copy`); one a required regression suite holds at this revision, and has not
-    released, is counted and skipped, with no fetch (`hold_for_checks`); one given up
+    unconverted; in a connected turn, one a central copy covers for the source's owner
+    (`source_covering.current`) is never fetched, and its stored copy is retired as one
+    that left the source's scope; one whose stored copy has this revision and address is
+    skipped (`unchanged_copy`); one a required regression suite holds at this revision,
+    and has not released, is counted and skipped, with no fetch (`hold_for_checks`); one
+    given up
     on this revision is unconverted; a new one past the
     source's bound is held back (`_source_full`), unfetched; one at an
     address another writer holds, or the source's exclusion list names, is skipped (a
@@ -3213,6 +3230,14 @@ async def sync_item(
     if not uri.startswith(address_prefix):
         turn.unconverted_for("no_address")
         _forget_held(turn, file_id)  # nothing is written under no address
+        return True
+    if (cover := source_covering.current()) is not None and await cover.covers(uri):
+        # Read through the central copy that covers it: never fetched or written here, and
+        # a copy stored before is retired as one that left the source's scope.
+        if prior is not None:
+            await _retire_moved(src, prior["source_uri"], run, turn, mechanism="scope_change")
+        turn.waits.pop(file_id, None)
+        _forget_held(turn, file_id)
         return True
     unchanged = unchanged_copy(prior, revision, uri, refetch=refetch)
     if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):

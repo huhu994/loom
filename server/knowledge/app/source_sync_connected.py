@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from server.knowledge.app import (
     connected_accounts,
+    source_covering,
     source_sync_linear,
     source_sync_mirror,
     source_sync_notion,
@@ -68,14 +69,23 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     """The native turn in the namespace's mirror, then, after a complete full listing
     with no publication owed, the listing row as of the turn's start; a tracker source
     of teams, whose full listing vouches for no list, writes its own. The native turn
-    starts from no stamp: it lists every item, so the one under the mirror is not read."""
+    starts from no stamp: it lists every item, so the one under the mirror is not read.
+    A person's source stores no item a central copy of the same upstream covers for its
+    owner (`source_covering`), and records how many it skipped and its tenant once known
+    (`source_covering.COVERED_KEY`, `TENANT_STATE`)."""
     async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
         started = datetime.now(UTC)
         # A personal mirror always lists all items. Linear refreshes project and team
         # lists even for unchanged text, and a source of teams goes to its team turn;
         # Notion's owner entry is fixed by its source generation.
         native_turn = source_sync_notion.turn if src.kind == "notion" else source_sync_linear.turn
-        result = await native_turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
+        cover = await source_covering.cover_for(src, detail)
+        with source_covering.bound(cover):
+            result = await native_turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
+        if cover is not None:
+            result.kind_state[source_covering.COVERED_KEY] = cover.covered
+            if cover.tenant:
+                result.kind_state[source_covering.TENANT_STATE] = cover.tenant
         result.mirror = src.mirror
         if (
             result.complete

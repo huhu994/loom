@@ -2958,6 +2958,69 @@ A connected source reads the person's own files, the files and folders shared wi
 their recordings folder, and the pages and projects they can read. It reads no
 directory, so it expands no group ([below](#who-may-read)).
 
+### Covered items and duplicate registrations
+
+A connected source does not store an item that a central copy already gives its owner. A
+central copy belongs to an active source of the same org that holds its own credential
+(`credential_mode: shared`), is not a worker source, and reads the same upstream tenant:
+a page store's workspace, a tracker's organization or a chat workspace's team. The tenant
+key is `<kind>:<tenant id>` as the upstream reports it to the credential
+(`server/knowledge/app/source_covering.py`), never the credential's subject, so two
+credentials of one tenant name one tenant. A shared source learns its tenant when it is
+added and keeps it in its options (`tenant_key`); a shared source that holds none learns
+it after its next turn that ends a full listing or changes its copies. A connected source
+keeps its tenant in its sync state. A page store's is the workspace its owner's
+connection was granted in, read from the connection. A tracker's is the organization its
+team turn keeps, else asked of the upstream with the token its turn already holds once
+the org has a central source of its kind. Covering never refreshes a connection. A kind whose upstream reports
+no tenant (Drive, GitHub, recordings) covers nothing and warns of nothing.
+
+Before a connected page store or tracker turn fetches an item, it asks whether a central
+copy covers it:
+
+- the central source holds a live copy at the item's address: in its namespace when its
+  copies are read collection-wide, or in the namespace's one live mirror when they are
+  read per item;
+- that copy admits the connected source's owner as the pass reads it, with no request
+  auth, since the owner is not calling. A collection-wide copy admits an owner whose own
+  grants give them at least viewer on its namespace (`sharing.person_role`). A per-item
+  copy admits an owner whom its access list names by a spelling the directory ties to
+  them (`aliases.aliases_of`), while its source's last listing started within
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`.
+
+A group, domain or link share on a per-item copy admits no owner here, so such an item
+stays the owner's own copy. A read that fails covers nothing that pass, and the owner
+keeps their copy. A covered item is not fetched; a copy of it the source stored is
+retired as one that left the source's scope (`scope_change`), and the turn counts the
+item in its sync state (`covered`). The check runs at every pass, so an item the central
+copy retires, or stops admitting the owner to, is stored again at the next pass. A turn
+that holds its listing decides 500 addresses at a time, in as few statements as a
+parameter carries, for every central copy together; an address found later in the turn
+is decided alone.
+
+`knowledge.source.inspect` answers `covered` to the source's owner. The source card's
+Coverage section shows it as Covered, and Settings → Connected accounts shows the sum for
+each provider (`connection.list`'s `covered`).
+
+An add of a shared source whose tenant another active central source holds stores the
+source and answers a `warnings` entry with `code: already_registered`. The warning names
+each such registration whose namespace the caller reads, and counts the others as
+"another registration (an org admin can see where)". `duplicate_reason`, at most 200
+characters, records why both are kept: it is sent with the add, or alone in a
+`knowledge.source.update` by a namespace admin, where `''` clears it, and inspect shows
+it.
+
+After a turn that ended a full listing or changed its copies, a connected or central
+source counts the item addresses it and each other central registration of its tenant
+both hold, one statement per registration and at most 20 registrations, and keeps the
+counts in its sync state. Inspect answers them as `overlaps`, most first, naming only the
+registrations in namespaces the caller reads. The counts hold no person data.
+
+An N-1 replica's connected turn stores every item: wider storage, never wider reads,
+since a connected copy reads for its owner alone. An N-1 rewrite of a source's row drops
+`tenant_key` and `duplicate_reason`. The tenant is learned again after the next turn,
+and a dropped reason is set again with an update.
+
 ### Org-wide crawl
 
 A `crawl` source's credential is a service-account key whose client id the org's workspace

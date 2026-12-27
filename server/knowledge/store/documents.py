@@ -1447,6 +1447,41 @@ async def copies_under(
     ]
 
 
+class CopySet(NamedTuple):
+    """One source's live copies: the namespace they live in, the tag that marks them its
+    own, and the end its stored addresses carry past the item's address ('' for none)."""
+
+    namespace: str
+    tag: str
+    suffix: str
+
+
+def _copy_addresses(side: str) -> str:
+    """A subquery of the distinct item addresses the copy set bound under `side` holds."""
+    return (
+        f"SELECT DISTINCT if(endsWith(source_uri, {{{side}_suffix:String}}), "
+        f"substring(source_uri, 1, length(source_uri) - length({{{side}_suffix:String}})), "
+        "source_uri) AS address FROM loom.documents FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{{side}_ns:String}} "
+        f"AND superseded_at IS NULL AND has(tags, {{{side}_tag:String}})"
+    )
+
+
+async def shared_items(org: str, a: CopySet, b: CopySet, *, ch: _CHClient | None = None) -> int:
+    """How many item addresses both copy sets hold a live copy of: one statement over the
+    two namespaces' rows, the text of neither read."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n FROM ({_copy_addresses('a')}) AS a "
+        f"INNER JOIN ({_copy_addresses('b')}) AS b USING (address)",
+        params={
+            "org": org,
+            **{"a_ns": a.namespace, "a_tag": a.tag, "a_suffix": a.suffix},
+            **{"b_ns": b.namespace, "b_tag": b.tag, "b_suffix": b.suffix},
+        },
+    )
+    return int(row["n"]) if row else 0
+
+
 class StoredFields(NamedTuple):
     """What a writer that rebuilds whole documents compares of one live document under
     an address prefix, besides its text: its address, who wrote it, the title,

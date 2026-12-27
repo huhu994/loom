@@ -388,6 +388,23 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     return _best(maps, collections.lineage(namespace), public)
 
 
+async def person_role(org: str, person: str, namespace: str) -> Role | None:
+    """The role `person`'s own grants give them on `namespace`, read with no request auth,
+    for a pass that decides for a person who is not calling: admin on their own personal
+    collection, `granted_role` on a shared collection, and on any other namespace the best
+    live grant under the spellings the directory ties to them. A failed read raises, the
+    directory's included (`aliases.aliases_of`), so a pass never takes a read that failed
+    for a person who holds nothing."""
+    if is_personal(namespace):
+        owns = bool(principal_id(person, USER)) and namespace == personal_name(org, person)
+        return Role.ADMIN if owns else None
+    if is_collection(namespace):
+        return await granted_role(org, person, namespace)
+    from server.auth import aliases, authz  # authz imports this module
+
+    return await authz.read_grant_role(org, namespace, await aliases.aliases_of(org, person))
+
+
 async def granted_classes_of(org: str, subject: str, namespace: str) -> frozenset[str]:
     """The field classes `subject`'s grants list on the collection `namespace`, read as
     `granted_role` reads its role. A failed read raises."""

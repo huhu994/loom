@@ -3863,6 +3863,49 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 not read it.
 `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
 
+### Items a shared source already gives you
+
+A connected page store or tracker source does not store an item that an active shared
+source of the same workspace holds and lets its owner read: a source added with a shared
+credential whose copies every reader of its namespace reads, when the owner's own grants
+give them at least viewer there, or one whose copies are read per item, when the copy's
+access list names the owner by one of their verified emails and its last listing is
+current. A share to a group, a domain or anyone with the link does not count, so such an
+item stays in the owner's source. The owner reads a covered item through the shared
+source; its copy in the connected source is retired, and stored again at the next pass
+once the shared source stops holding it or stops admitting the owner.
+`knowledge.source.inspect` answers the count to the owner as `covered`, which the
+source's Coverage section and Settings → Connected accounts show as Covered.
+
+Adding a shared source of a workspace another active shared source already reads stores
+the source and answers a warning, a dry run's too:
+
+```json
+{
+  "warnings": [
+    {
+      "code": "already_registered",
+      "message": "this upstream is already registered as eng/handbook; the source is added all the same, and duplicate_reason records why both are kept",
+      "registrations": [{ "namespace": "eng", "name": "handbook" }],
+      "hidden": 0
+    }
+  ]
+}
+```
+
+A registration in a namespace the caller does not read is counted in `hidden` and named
+"another registration (an org admin can see where)". `duplicate_reason` records why both
+are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
+an update, and `''` clears it. Inspect's `overlaps` counts the items the source and each
+other registration of its workspace both hold, as its last pass counted them.
+
+```bash
+loom knowledge source add --namespace team --name wiki --kind notion \
+  --credential-file token.txt --item workspace --duplicate-reason "read by support only"
+loom knowledge source update --namespace team --name wiki --duplicate-reason ""
+loom knowledge source inspect --namespace team --name wiki
+```
+
 ### Org-wide and link-shared copies in search
 
 A mirrored copy shared with a whole domain or with anyone who holds its link is read by
