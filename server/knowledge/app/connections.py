@@ -3,6 +3,7 @@
 from typing import Literal, cast
 
 from server.auth.context import current_auth
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
@@ -68,9 +69,10 @@ async def _covered(org: str, subject: str) -> dict[str, int]:
     """{kind: the items `subject`'s active connected sources of the kind left to a central
     copy at their last complete turns} (`source_covering.COVERED_KEY`), each read from the
     source's own sync state under its namespace's live mirror, where its turns write it, as
-    inspect reads it (`mirrors.live_mirrors`): three statements whatever the count. A kind
-    none of whose sources counted any is absent, and every kind when a read fails, which
-    is noted."""
+    inspect reads it (`mirrors.live_mirrors`): three statements whatever the count. The read
+    of a mirror marks the request, as inspect's does; an unbound direct call reads none. A
+    kind none of whose sources counted any is absent, and every kind when a read fails,
+    which is noted."""
     try:
         with private_work(), sequential_reads():
             owned = [
@@ -82,6 +84,8 @@ async def _covered(org: str, subject: str) -> dict[str, int]:
                 return {}
             homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in owned}))
             keys = {(homes[s.namespace], s.source_id): s for s in owned if s.namespace in homes}
+            if not keys or not request_work.mark_mirrored():
+                return {}
             states = await source_store.read_states_of(org, {k: k[1] for k in keys})
     except Exception as e:  # noqa: BLE001 — the counts must not fail the caller's own list
         degradations.partial("connection.list", "covered_unread", e)

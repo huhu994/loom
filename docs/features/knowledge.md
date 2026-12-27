@@ -3876,7 +3876,10 @@ verified emails and its last listing is current. A share to a group, a domain or
 with the link does not count, so such an item stays in the owner's source. The owner
 reads a covered item through the shared source; its copy in the connected source is
 retired, and stored again at the next pass once the shared source stops holding it or
-stops admitting the owner. `knowledge.source.inspect` answers the count to the owner as
+stops admitting the owner. The retirement's removal record names cause `store_retired`
+with mechanism `scope_change`, as a chat channel dropped from a source does, so
+`knowledge.restore` brings the copy back and the next pass retires it again while the
+shared source still covers the item. `knowledge.source.inspect` answers the count to the owner as
 `covered` once a pass that handled every item counted it, which the source's Coverage
 section and Settings → Connected accounts show as Covered when it is above 0.
 
@@ -3888,7 +3891,7 @@ already reads stores the source and answers a warning, a dry run's too:
   "warnings": [
     {
       "code": "already_registered",
-      "message": "this upstream is already registered as eng/handbook; the source is added all the same, and duplicate_reason records why both are kept",
+      "message": "this upstream is already registered as eng/handbook; adding it stores it all the same, and duplicate_reason records why both are kept",
       "registrations": [{ "namespace": "eng", "name": "handbook" }],
       "hidden": 0
     }

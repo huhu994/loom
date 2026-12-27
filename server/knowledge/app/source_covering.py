@@ -195,8 +195,8 @@ async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
     words = [f"{s.namespace}/{s.name}" for s in named] + ([hidden_words(hidden)] if hidden else [])
     return KnowledgeSourceWarning(
         code=ALREADY_REGISTERED,
-        message=f"this upstream is already registered as {', '.join(words)}; the source is "
-        "added all the same, and duplicate_reason records why both are kept",
+        message=f"this upstream is already registered as {', '.join(words)}; adding it stores "
+        "it all the same, and duplicate_reason records why both are kept",
         registrations=[
             KnowledgeSourceRegistration(namespace=s.namespace, name=s.name) for s in named
         ],
@@ -219,11 +219,14 @@ class Cover:
     bound by its `mirror_uri`, covered or not, how many items the turn skipped, and the
     stored copies of those items, which the turn retires after its listing (`left`). Its
     tenant's central copies are read once, at its first decision (`_load`); `tenant` is
-    '' until known."""
+    '' until known, and `registrations`, the tenant's central registrations
+    (`registrations_of`) that read found, which the turn's overlap count reuses, None
+    until it ran and when it failed."""
 
     def __init__(self, src: KnowledgeSource, tenant: str) -> None:
         self.src = src
         self.tenant = tenant
+        self.registrations: list[KnowledgeSource] | None = None
         self._centrals: list[_Central] | None = None
         self._spellings: frozenset[str] = frozenset()
         self._held = copy_freshness.Withheld()
@@ -286,6 +289,7 @@ class Cover:
                     type(e).__name__,
                 )
                 return
+            self.registrations = found
             if found:
                 await self._standing(found)
 

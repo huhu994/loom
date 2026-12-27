@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import authz
+from server.core import request_work
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
@@ -380,7 +381,7 @@ def test_inspect_prints_covered_and_each_overlap(
 # ---- connected accounts ----
 
 
-async def test_connection_list_sums_each_provider_s_covered_items(
+async def test_connection_list_sums_each_provider_s_covered_items_and_marks_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.knowledge.app import connections, mirrors
@@ -425,8 +426,14 @@ async def test_connection_list_sums_each_provider_s_covered_items(
     monkeypatch.setattr(store, "connected_sources", connected_sources)
     monkeypatch.setattr(mirrors, "mirrors_of", mirrors_of)
     monkeypatch.setattr(store, "read_states_of", read_states_of)
-    assert await connections._covered(ORG, "ada@example.com") == {"notion": 6, "linear": 2}
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert await connections._covered(ORG, "ada@example.com") == {"notion": 6, "linear": 2}
     assert asked == [[("acl-a", "n1"), ("acl-b", "l1"), ("acl-b", "n2")]]
+    assert bag.mirror_marked  # the answer carries a figure read from the mirrors
+    with request_work.bind(None):
+        assert await connections._covered(ORG, "ada@example.com") == {}
+    assert len(asked) == 1  # an unbound direct call reads no mirror
 
     async def down(org: str, subject: str) -> list[KnowledgeSource]:
         raise RuntimeError("store down")

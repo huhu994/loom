@@ -55,7 +55,8 @@ async def after_turn(
     """After a turn of `src` from its sync `state`: a central source whose options hold no
     tenant learns and keeps it once the turn ended ok, and, when the turn ended a full
     listing, `src`'s overlaps are counted into `turn`'s kind state (`OVERLAPS_KEY`). The
-    turn's `mirror` names a mirrored source's home. Never raises."""
+    turn's `mirror` names a mirrored source's home, and a connected turn's
+    `registrations` those of its tenant its cover read. Never raises."""
     if src.kind not in source_covering.TENANT_KINDS:
         return
     if src.credential_mode == "connected":
@@ -74,7 +75,7 @@ async def after_turn(
     try:
         if not await source_sync.ended_full_listing(src, state, turn):
             return
-        counts = await _counted(src, tenant, turn.mirror)
+        counts = await _counted(src, tenant, turn.mirror, turn.registrations)
     except Exception as e:  # noqa: BLE001 — a count that does not read keeps the stored one
         log.warning(
             "source %s: overlaps not counted: %s", log_value(src.source_id), type(e).__name__
@@ -97,16 +98,20 @@ async def _learned(src: KnowledgeSource, deadline: float) -> str:
     return tenant
 
 
-async def _counted(src: KnowledgeSource, tenant: str, mirror: str) -> dict[str, int] | None:
+async def _counted(
+    src: KnowledgeSource, tenant: str, mirror: str, found: list[KnowledgeSource] | None
+) -> dict[str, int] | None:
     """{other registration's source id: items it and `src` both hold} for the other
-    central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name;
-    None while `src` is mirrored and `mirror` unknown."""
+    central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name:
+    `found`, those a connected turn's cover read, else read here; no statement when there
+    are none. None while `src` is mirrored and `mirror` unknown."""
     own = _copies(src, mirror)
     if own is None:
         return None
     from server.knowledge.app import mirrors  # it imports this module through sources
 
-    found = await source_covering.registrations_of(src.org, tenant)
+    if found is None:
+        found = await source_covering.registrations_of(src.org, tenant)
     others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
     homes = await mirrors.single_live_mirrors(
         src.org, (r.namespace for r in others if r.access == MIRRORED_ACCESS)

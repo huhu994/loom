@@ -30,6 +30,17 @@ TEAMS = KnowledgeSource(
     ORG, "support", "teams", "linear", "sid-teams", access=MIRRORED_ACCESS, tenant_key=TENANT
 )
 LEDGER = KnowledgeSource(ORG, "finance", "ledger", "linear", "sid-ledger", tenant_key=TENANT)
+# A person's connected source of the tenant, whose turn keeps the tenant in its state.
+PERSON = KnowledgeSource(
+    ORG,
+    "ada-notes",
+    "issues",
+    "linear",
+    "sid-ada",
+    access=MIRRORED_ACCESS,
+    credential_mode="connected",
+    owner_subject="ada@example.com",
+)
 
 
 class _World:
@@ -37,6 +48,7 @@ class _World:
         self.sources = [WIKI, TEAMS, LEDGER]
         self.counted: list[tuple[documents.CopySet, documents.CopySet]] = []
         self.inserted: list[KnowledgeSource] = []
+        self.registry_reads = 0
         self.fail = False
         monkeypatch.setattr(source_store, "shared_sources_of", self._registry)
         monkeypatch.setattr(mirrors, "mirrors_of", self._mirrors)
@@ -46,6 +58,7 @@ class _World:
         monkeypatch.setattr(source_ops, "sources_lease", self._lease)
 
     async def _registry(self, org: str, kinds: Any, **_kw: Any) -> list[KnowledgeSource]:
+        self.registry_reads += 1
         return [s for s in self.sources if s.kind in kinds]
 
     async def _mirrors(self, org: str, namespaces: list[str], **_kw: Any) -> dict[str, str]:
@@ -236,27 +249,39 @@ async def test_a_connected_source_counts_by_the_tenant_its_turn_kept(
         raise AssertionError("a connected source's tenant is never asked with a new token")
 
     monkeypatch.setattr(source_ops, "credential_for", credential_for)
-    person = KnowledgeSource(
-        ORG,
-        "ada-notes",
-        "issues",
-        "linear",
-        "sid-ada",
-        access=MIRRORED_ACCESS,
-        credential_mode="connected",
-        owner_subject="ada@example.com",
-    )
     quiet = _turn(full=True, mirror=MIRROR)
-    await overlap.after_turn(person, {}, quiet, deadline=0.0)
+    await overlap.after_turn(PERSON, {}, quiet, deadline=0.0)
     assert overlap.OVERLAPS_KEY not in quiet.kind_state  # no tenant known yet
     turn = _turn(full=True, mirror=MIRROR, kind_state={source_covering.TENANT_STATE: TENANT})
-    await overlap.after_turn(person, {}, turn, deadline=0.0)
+    await overlap.after_turn(PERSON, {}, turn, deadline=0.0)
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {
         "sid-docs": 7,
         "sid-teams": 3,
         "sid-ledger": 0,
     }
-    assert world.inserted == []
+    assert world.inserted == [] and world.registry_reads == 1
+
+
+@pytest.mark.parametrize(
+    ("registrations", "counts"),
+    [([LEDGER], {"sid-ledger": 0}), ([], {})],
+    ids=["read_by_its_cover", "none"],
+)
+async def test_a_connected_turn_counts_against_the_registrations_its_cover_read(
+    world: _World, registrations: list[KnowledgeSource], counts: dict[str, int]
+) -> None:
+    """Fails when the count reads the org's shared-source registry again after the cover
+    read it, or sends a statement when the cover found no registration."""
+    turn = _turn(
+        full=True,
+        mirror=MIRROR,
+        kind_state={source_covering.TENANT_STATE: TENANT},
+        registrations=registrations,
+    )
+    await overlap.after_turn(PERSON, {}, turn, deadline=0.0)
+    assert turn.kind_state[overlap.OVERLAPS_KEY] == counts
+    assert world.registry_reads == 0
+    assert len(world.counted) == len(counts)
 
 
 async def test_inspect_names_only_active_registrations_the_caller_reads(

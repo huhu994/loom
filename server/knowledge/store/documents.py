@@ -1475,8 +1475,12 @@ async def shared_items(
         "AND superseded_at IS NULL AND has(tags, {own_tag:String}))))",
         params={
             "org": org,
-            **{"own_ns": own.namespace, "own_tag": own.tag, "own_suffix": own.suffix},
-            **{"other_ns": other.namespace, "other_tag": other.tag, "other_suffix": other.suffix},
+            "own_ns": own.namespace,
+            "own_tag": own.tag,
+            "own_suffix": own.suffix,
+            "other_ns": other.namespace,
+            "other_tag": other.tag,
+            "other_suffix": other.suffix,
         },
     )
     return int(row["n"]) if row else 0

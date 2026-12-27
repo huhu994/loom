@@ -89,6 +89,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
                 result.kind_state[source_covering.COVERED_KEY] = cover.covered
             if cover.tenant:
                 result.kind_state[source_covering.TENANT_STATE] = cover.tenant
+            result.registrations = cover.registrations
         result.mirror = src.mirror
         if (
             result.complete

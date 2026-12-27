@@ -176,8 +176,10 @@ async def test_a_collection_wide_copy_covers_an_owner_whose_grants_read_its_name
 ) -> None:
     world.wide_copy("https://linear.app/acme/issue/a")
     cover = await _cover()
+    assert cover.registrations is None  # read at the first decision
     assert await cover.covers(_uri("https://linear.app/acme/issue/a"))
     assert not await cover.covers(_uri("https://linear.app/acme/issue/b"))
+    assert cover.registrations == [WIDE]  # kept for the turn's overlap count
 
 
 async def test_no_role_on_the_central_namespace_covers_nothing(world: _World) -> None:
@@ -386,7 +388,7 @@ async def test_a_tenant_not_yet_known_covers_nothing(
     assert cover is not None
     await cover.prefetch([_uri("https://linear.app/acme/issue/A-1")], credential="token-1")
     assert not await cover.covers(_uri("https://linear.app/acme/issue/A-1"))
-    assert cover.tenant == "" and world.reads == []
+    assert cover.tenant == "" and world.reads == [] and cover.registrations == []
 
 
 async def test_registrations_are_the_central_copies_of_the_tenant(world: _World) -> None:
@@ -589,6 +591,7 @@ async def test_a_connected_turn_counts_its_covered_items_once_it_handled_every_o
     async def native_turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
         cover = source_covering.current()
         assert cover is not None
+        cover.registrations = [WIDE]
         for n in range(3):
             cover.leave(_uri(f"https://linear.app/acme/issue/{n}"))
         result = source_sync.TurnResult()
@@ -604,8 +607,10 @@ async def test_a_connected_turn_counts_its_covered_items_once_it_handled_every_o
     monkeypatch.setattr(source_sync, "retire_left", retire_left)
     result = await source_sync_connected.turn(PERSON, {}, _pass())
     assert result.kind_state.get("covered") == (3 if complete else None)
-    # Its tenant is kept and its covered copies retired either way.
+    # Its tenant is kept, its cover's registrations handed to the overlap count and its
+    # covered copies retired either way.
     assert result.kind_state["tenant_key"] == TENANT and len(left[0]) == 3
+    assert result.registrations == [WIDE]
 
 
 def _clocks(age_s: float, bound_s: int = 7_200) -> tuple[datetime, str]:

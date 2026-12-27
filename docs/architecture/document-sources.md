@@ -3009,7 +3009,9 @@ is given up after as many passes, and the page keeps the child pages it held mea
 The copies of covered items the source stored are retired after its listing as items
 that left the source's scope (`scope_change`), a page at a time within the pass bound; a
 copy a legal hold keeps stays, and unread holds retire none, so the next pass decides it
-again. The check runs at every pass, so an item the central copy retires, or stops
+again. Their removal records name cause `store_retired`, as a chat channel dropped from a
+source's scope does: a restore brings a copy back, and the next pass retires it again
+while the central copy covers it. The check runs at every pass, so an item the central copy retires, or stops
 admitting the owner to, is stored again at the next pass. A turn decides the addresses of
 each listing page it holds, up to 500 at a time, before it handles them, in as few
 statements as a parameter carries for every central copy together: a page store's
@@ -3020,7 +3022,8 @@ store's child page, is decided alone.
 tracker source once a complete turn counted it. The source card's Coverage section shows
 it as Covered when it is above 0, and Settings → Connected accounts shows the sum for
 each provider (`connection.list`'s `covered`), each read from the sync state under the
-namespace's live mirror where the turns write it.
+namespace's live mirror where the turns write it. Either read of a mirror marks the
+request.
 
 An add of a shared source whose tenant another active central source holds stores the
 source and answers a `warnings` entry with `code: already_registered`. The warning names
@@ -3038,7 +3041,8 @@ After a turn that ended a full listing (a full and complete turn, or one that fi
 page store's workspace walk or a chat source's channel walk), a connected or central
 source counts the item addresses it and each other central registration of its tenant
 both hold, one statement per registration and at most 20 registrations, and keeps the
-counts in its sync state. Each statement reads the other registration's copies only at
+counts in its sync state. A connected turn counts against the registrations its cover
+already read, so it reads the org's source registry once. Each statement reads the other registration's copies only at
 the stored addresses the source's own items would have there, on the documents table's
 key, so a person's small source counted against a large central one reads its own share
 of it. Inspect answers the counts as `overlaps`, most first, naming only the

@@ -575,6 +575,10 @@ class TurnResult:
     # That mirror's sync-state row as `ended_full_listing` read it, once a turn: the
     # overlap count and the unread record both ask it. Never stored.
     mirror_row: dict[str, str] | None = None
+    # A connected turn's central registrations of its tenant, as its cover read them
+    # (`source_covering.Cover.registrations`): the overlap count reads them no more. None
+    # when the cover read none. Never stored.
+    registrations: list[KnowledgeSource] | None = None
     # The turn failed because the owner disconnected the worker account a copied source
     # reads through: the pass leaves it out of its tally (`PassResult.refused_orgs`).
     owner_revoked: bool = False
@@ -4567,6 +4571,7 @@ async def retire_left(
     retired, _ = await retire_within(
         src,
         [uri for uri in wanted if uri not in kept],
+        # Restorable, as a chat channel's scope change records it; `mechanism` says why.
         cause="store_retired",
         decided=document_removals.decided_for(src, mechanism),
         run=run,

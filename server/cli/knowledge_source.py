@@ -4276,24 +4276,15 @@ def _unfurl_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
-def _recheck_update(args: argparse.Namespace) -> int:
-    """`update --recheck-after-s`: the flag alone, as the server takes it."""
-    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+def _alone_update(args: argparse.Namespace, field: str) -> int:
+    """`update --<field>` (`--recheck-after-s`, `--duplicate-reason`): the flag alone, as
+    the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != field]
     if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
-        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        flag = "--" + field.replace("_", "-")
+        print(f"{flag} is given alone, with no other change", file=sys.stderr)
         return 2
-    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
-    check = _AppliedCheck(body)
-    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
-
-
-def _duplicate_update(args: argparse.Namespace) -> int:
-    """`update --duplicate-reason`: the flag alone, as the server takes it."""
-    others = [d for d in _UPDATE_CHANGES if d != "duplicate_reason"]
-    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
-        print("--duplicate-reason is given alone, with no other change", file=sys.stderr)
-        return 2
-    body: dict[str, Any] = {"name": args.name, "duplicate_reason": args.duplicate_reason}
+    body: dict[str, Any] = {"name": args.name, field: getattr(args, field)}
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
@@ -4329,9 +4320,9 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.tier is not None or args.tier_override_reason is not None:
         return _tier_update(args)
     if args.recheck_after_s is not None:
-        return _recheck_update(args)
+        return _alone_update(args, "recheck_after_s")
     if args.duplicate_reason is not None:
-        return _duplicate_update(args)
+        return _alone_update(args, "duplicate_reason")
     if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
         return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
