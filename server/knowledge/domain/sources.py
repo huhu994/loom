@@ -2037,7 +2037,7 @@ def recheck_after(options: Mapping[str, Any]) -> int:
 # (`KnowledgeSource.tenant_key`) and the reason it is kept beside another registration of
 # that tenant (`KnowledgeSource.duplicate_reason`), each written only when set. An older
 # build's rewrite of the row drops both: the tenant is asked again after the source's next
-# full listing, and a dropped reason is gone until it is recorded again.
+# turn that ends ok, and a dropped reason is gone until it is recorded again.
 TENANT_KEY = "tenant_key"
 DUPLICATE_REASON = "duplicate_reason"
 DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, not a document

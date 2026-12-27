@@ -685,6 +685,12 @@ def _only_the_page(world: _Store) -> None:
     world.sources[0] = _source(config={"page_ids": [PAGE], "database_ids": []})
 
 
+def _tenant_kept(world: _Store) -> None:
+    """The source as a turn that ends ok leaves it where the upstream names its workspace
+    (`overlap.after_turn`), which this fake does not: a later turn asks for none."""
+    world.sources[0] = replace(world.sources[0], tenant_key="notion:" + "a" * 32)
+
+
 def test_an_edit_within_90_s_of_a_read_is_read_again(world: _Store) -> None:
     _only_the_page(world)
     world.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)  # 30 s after the revision
@@ -842,6 +848,7 @@ def test_a_child_page_is_a_document_of_its_own(world: _Store) -> None:
     assert _detail(world)["child_pages"] == {CHILD: PAGE, GRANDCHILD: CHILD}
     assert "skipped_blocks" not in world.docs[_uri(world, PAGE)]["metadata"]
     # A later turn reads each known child once for its revision and fetches nothing.
+    _tenant_kept(world)
     world.requests.clear()
     _run()
     assert sorted(_paths(world)) == sorted(f"/pages/{p}" for p in (PAGE, CHILD, GRANDCHILD))
@@ -1615,6 +1622,7 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _Store) -> None
 
     first = _run()
     assert (first.changed, _detail(world)["status"]) == (3, "ok")
+    _tenant_kept(world)
     world.requests.clear()
     written = world.upserts
     quiet = _run()

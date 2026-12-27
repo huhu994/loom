@@ -3571,6 +3571,10 @@ _DUPLICATE_REASON = (
     "Why the source is kept beside another registration of the same upstream (a second "
     "permission path, a segment of its readers), at most 200 characters, shown by inspect"
 )
+# A reason as sent, stripped before its length is checked, so blanks are never stored.
+_Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=DUPLICATE_REASON_CHARS)
+]
 
 
 class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
@@ -3762,10 +3766,9 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     tier_override_reason: str | None = Field(
         None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
     )
-    duplicate_reason: str | None = Field(
+    duplicate_reason: _Reason | None = Field(
         None,
         min_length=1,
-        max_length=DUPLICATE_REASON_CHARS,
         description=_DUPLICATE_REASON + ". Shared credential only; default none.",
     )
     dry_run: bool = Field(False, description="Probe and write nothing.")
@@ -4334,9 +4337,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
     )
-    duplicate_reason: str | None = Field(
+    duplicate_reason: _Reason | None = Field(
         None,
-        max_length=DUPLICATE_REASON_CHARS,
         description="Namespace admins only, sent with no other change, on a source holding "
         f"its own credential: {_DUPLICATE_REASON[0].lower()}{_DUPLICATE_REASON[1:]}. '' clears "
         "it; null leaves it as stored.",

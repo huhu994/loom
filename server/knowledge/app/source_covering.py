@@ -9,11 +9,10 @@ team), never the credential's subject, so two credentials of one tenant name one
 A source holding its own credential asks its upstream once and keeps the answer in its
 options (`shared_tenant`). A connected source keeps its tenant in its own sync state: a
 page store's is the workspace its owner's connection was granted in, read from the
-connection; a tracker's is the organization its team turn keeps or reads before its
-first item (`learned`), else asked of the upstream with the token its project turn
-already holds (`prefetch`) once the org registers a central source of its kind, so
-covering never refreshes a connection. A kind that
-reports no tenant has none, and nothing covers or warns for it.
+connection; a tracker's, which reads projects alone, is its organization, asked of the
+upstream with the token its project turn already holds (`prefetch`) once the org
+registers a central source of its kind, so covering never refreshes a connection. A kind
+that reports no tenant has none, and nothing covers or warns for it.
 
 A connected source's turn binds a `Cover` (`cover_for`, `bound`). Before an item is
 fetched, `sync_item` asks it whether a central copy covers the item: a central source of
@@ -63,7 +62,6 @@ from server.knowledge.app import copy_freshness, source_access
 from server.knowledge.domain import access_list
 from server.knowledge.domain.connected_accounts import source_matches
 from server.knowledge.domain.document_access import fresh
-from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -76,7 +74,6 @@ from server.knowledge.domain.sources import (
     stored_uri,
 )
 from server.knowledge.store import connected_accounts as account_store
-from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role
@@ -136,15 +133,11 @@ async def shared_tenant(src: KnowledgeSource, *, deadline: float) -> str:
 
 async def connected_tenant(src: KnowledgeSource, detail: dict[str, Any]) -> str:
     """The tenant key of `src`, a connected source, as far as it is known before its turn
-    asks the upstream: the one its sync-state `detail` keeps, else a tracker's
-    organization its team turn keeps there, else a page store's workspace its owner's
-    connection was granted in; '' otherwise. A failed read raises."""
+    asks the upstream: the one its sync-state `detail` keeps, else a page store's
+    workspace its owner's connection was granted in; '' otherwise. A failed read raises."""
     kept = detail.get(TENANT_STATE)
     if isinstance(kept, str) and kept:
         return kept
-    if src.kind == "linear":
-        organization = detail.get(linear_kind.ORG_STATE)
-        return key_of(src.kind, organization) if isinstance(organization, str) else ""
     if src.kind != "notion":
         return ""
     account = await account_store.get(src.org, src.owner_subject, src.kind)
@@ -292,7 +285,11 @@ class Cover:
         (`copy_freshness.withheld`, which never raises). A standing check that fails drops
         the copies it decides this pass."""
         org, owner = self.src.org, self.src.owner_subject
-        readable = [r for r in found if await _owner_reads(self.src, r)]
+        # One role read per namespace: two central sources of one namespace share it.
+        reads = {
+            ns for ns in sorted({r.namespace for r in found}) if await _owner_reads(self.src, ns)
+        }
+        readable = [r for r in found if r.namespace in reads]
         wide = [r for r in readable if r.access == NAMESPACE_ACCESS]
         self._centrals = [_Central(r, r.namespace, per_item=False) for r in wide]
         if wide:
@@ -382,41 +379,30 @@ async def cover_for(src: KnowledgeSource, detail: dict[str, Any]) -> Cover | Non
     return Cover(src, tenant)
 
 
-async def _owner_reads(src: KnowledgeSource, central_src: KnowledgeSource) -> bool:
-    """Whether the owner of `src`, a connected source, reads the namespace of
-    `central_src` by their own grants, at least as a viewer, as any reader of its copies
-    must (`sharing.person_role`); False when the grants do not read."""
+async def _owner_reads(src: KnowledgeSource, namespace: str) -> bool:
+    """Whether the owner of `src`, a connected source, reads `namespace`, a central
+    source's, by their own grants, at least as a viewer, as any reader of its copies must
+    (`sharing.person_role`); False when the grants do not read."""
     try:
-        role = await sharing.person_role(src.org, src.owner_subject, central_src.namespace)
+        role = await sharing.person_role(src.org, src.owner_subject, namespace)
     except Exception as e:  # noqa: BLE001 — a role that does not read covers nothing this pass
         log.warning(
-            "source %s: owner's role unread, %s covers nothing: %s",
+            "source %s: owner's role unread, nothing in %s covered: %s",
             log_value(src.source_id),
-            log_value(central_src.source_id),
+            log_value(namespace),
             type(e).__name__,
         )
         return False
     return role is not None and role >= Role.VIEWER
 
 
-async def live_homes(org: str, namespaces: Iterable[str]) -> dict[str, str]:
-    """{namespace: its live mirror} of each of `namespaces` that has exactly one, the one
-    a per-item copy is read in; one statement, none for no namespace. Called inside the
-    caller's read scope."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
-    homes: dict[str, list[str]] = {}
-    for mirror, namespace in (await mirrors_repo.mirrors_of(org, names, live_only=True)).items():
-        homes.setdefault(namespace, []).append(mirror)
-    return {namespace: found[0] for namespace, found in homes.items() if len(found) == 1}
-
-
 async def _current_lists(org: str, per_item: list[KnowledgeSource]) -> list[_Central]:
     """The per-item sources of `per_item` whose lists are current: each in its namespace's
-    one live mirror, whose last listing started within the permission bound. Called inside
-    the cover's decision reads."""
-    homes = await live_homes(org, (r.namespace for r in per_item))
+    one live mirror (`mirrors.single_live_mirrors`), whose last listing started within the
+    permission bound. Called inside the cover's decision reads."""
+    from server.knowledge.app import mirrors  # it imports this module through sources
+
+    homes = await mirrors.single_live_mirrors(org, (r.namespace for r in per_item))
     pairs = {(homes[r.namespace], r.source_id): r for r in per_item if r.namespace in homes}
     rows = await access_store.listings(org, list(pairs))
     bound = int(settings.knowledge_source_acl_stale_seconds)
@@ -450,11 +436,3 @@ async def prefetch(uris: Iterable[str], *, credential: Credential = "") -> None:
     known; nothing outside a connected turn."""
     if (cover := current()) is not None:
         await cover.prefetch(uris, credential=credential)
-
-
-def learned(tenant: str) -> None:
-    """Take `tenant`, the tenant id the running turn read from its upstream before its
-    first item, as its cover's tenant while none is known; nothing outside a connected
-    turn."""
-    if (cover := current()) is not None and not cover.tenant:
-        cover.tenant = key_of(cover.src.kind, tenant)

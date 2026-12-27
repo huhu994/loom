@@ -1,10 +1,12 @@
-"""After a turn, a source counts the items it and each other registration of its upstream
-tenant both hold, and inspect names only the registrations the caller reads
+"""After a turn that ends a full listing, a source counts the items it and each other
+registration of its upstream tenant both hold; a shared source with no tenant learns it
+after any turn that ends ok; and inspect names only the registrations the caller reads
 (`server.knowledge.app.overlap`)."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,12 +14,11 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.knowledge.app import overlap, source_covering
+from server.knowledge.app import mirrors, overlap, source_covering
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import TurnResult
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import documents
-from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import sources as source_store
 
 ORG = "acme"
@@ -38,7 +39,7 @@ class _World:
         self.inserted: list[KnowledgeSource] = []
         self.fail = False
         monkeypatch.setattr(source_store, "shared_sources_of", self._registry)
-        monkeypatch.setattr(mirrors_repo, "mirrors_of", self._mirrors)
+        monkeypatch.setattr(mirrors, "mirrors_of", self._mirrors)
         monkeypatch.setattr(documents, "shared_items", self._shared)
         monkeypatch.setattr(source_store, "latest_source", self._latest)
         monkeypatch.setattr(source_store, "insert_source", self._insert)
@@ -78,7 +79,7 @@ def _turn(**kw: Any) -> TurnResult:
 
 async def test_a_full_turn_counts_each_other_registration_in_one_read(world: _World) -> None:
     turn = _turn(full=True)
-    await overlap.after_turn(WIKI, turn, deadline=0.0)
+    await overlap.after_turn(WIKI, {}, turn, deadline=0.0)
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-teams": 3, "sid-ledger": 0}
     own = documents.CopySet("eng", "source:docs", "")
     assert world.counted == [
@@ -95,20 +96,50 @@ async def test_a_full_turn_counts_each_other_registration_in_one_read(world: _Wo
 async def test_a_turn_that_ends_no_full_listing_counts_nothing(
     world: _World, turn: TurnResult
 ) -> None:
-    await overlap.after_turn(WIKI, turn, deadline=0.0)
+    await overlap.after_turn(WIKI, {}, turn, deadline=0.0)
     assert overlap.OVERLAPS_KEY not in turn.kind_state and world.counted == []
+
+
+@pytest.mark.parametrize("kind", ["notion", "slack"], ids=["workspace walk", "channel walk"])
+async def test_a_walk_learns_its_tenant_and_counts_once_it_ends_its_full_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    async def tenant_id(kind: str, credential: Any, config: dict[str, Any]) -> str:
+        return "t1"
+
+    async def credential_for(src: KnowledgeSource, *, deadline: float) -> str:
+        return "token"
+
+    monkeypatch.setattr(source_covering, "tenant_id", tenant_id)
+    monkeypatch.setattr(source_ops, "credential_for", credential_for)
+    tenant = f"{kind}:t1"
+    walker = KnowledgeSource(
+        ORG, "eng", "walker", kind, "sid-walker", items=[{"type": "workspace"}]
+    )
+    other = KnowledgeSource(ORG, "finance", "other", kind, "sid-other", tenant_key=tenant)
+    world.sources = [walker, other]
+    # A walk's turn is never full: its listing ends with the turn that moves `full_listed_at`.
+    state = {"detail": json.dumps({"full_listed_at": "2026-12-01T00:00:00+00:00"})}
+    walking = _turn(kind_state={"full_listed_at": "2026-12-01T00:00:00+00:00"})
+    await overlap.after_turn(walker, state, walking, deadline=0.0)
+    assert [s.tenant_key for s in world.inserted] == [tenant]
+    assert overlap.OVERLAPS_KEY not in walking.kind_state and world.counted == []
+    ended = _turn(kind_state={"full_listed_at": "2026-12-02T00:00:00+00:00"})
+    await overlap.after_turn(world.inserted[-1], state, ended, deadline=0.0)
+    assert ended.kind_state[overlap.OVERLAPS_KEY] == {"sid-other": 0}
+    assert len(world.inserted) == 1  # a kept tenant is not asked again
 
 
 async def test_a_failed_count_keeps_the_stored_counts(world: _World) -> None:
     world.fail = True
     turn = _turn(full=True)
-    await overlap.after_turn(WIKI, turn, deadline=0.0)
+    await overlap.after_turn(WIKI, {}, turn, deadline=0.0)
     assert overlap.OVERLAPS_KEY not in turn.kind_state
 
 
 async def test_a_mirrored_source_counts_from_its_mirror(world: _World) -> None:
     turn = _turn(full=True, mirror=MIRROR)
-    await overlap.after_turn(TEAMS, turn, deadline=0.0)
+    await overlap.after_turn(TEAMS, {}, turn, deadline=0.0)
     mine = documents.CopySet(MIRROR, "source-id:sid-teams", "#sid-teams")
     assert [a for a, _ in world.counted] == [mine, mine]
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-docs": 7, "sid-ledger": 0}
@@ -129,9 +160,35 @@ async def test_a_shared_source_without_a_tenant_learns_and_keeps_it(
     monkeypatch.setattr(source_covering, "tenant_id", tenant_id)
     monkeypatch.setattr(source_ops, "credential_for", credential_for)
     turn = _turn(full=True)
-    await overlap.after_turn(unknown, turn, deadline=0.0)
+    await overlap.after_turn(unknown, {}, turn, deadline=0.0)
     assert [s.tenant_key for s in world.inserted] == [TENANT]
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-teams": 3}
+
+
+async def test_a_shared_source_learns_its_tenant_after_any_turn_that_ends_ok(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unknown = dataclasses.replace(WIKI, tenant_key="")
+    world.sources = [unknown, TEAMS]
+    asked: list[str] = []
+
+    async def tenant_id(kind: str, credential: Any, config: dict[str, Any]) -> str:
+        asked.append(credential)
+        return "org-1"
+
+    async def credential_for(src: KnowledgeSource, *, deadline: float) -> str:
+        return "lin_api_key"
+
+    monkeypatch.setattr(source_covering, "tenant_id", tenant_id)
+    monkeypatch.setattr(source_ops, "credential_for", credential_for)
+    failed = _turn()
+    failed.fail("credential_invalid", "refused")
+    await overlap.after_turn(unknown, {}, failed, deadline=0.0)
+    assert asked == [] and world.inserted == []
+    quiet = _turn(full=False)  # a changed copy or a walk step: no full listing ended
+    await overlap.after_turn(unknown, {}, quiet, deadline=0.0)
+    assert asked == ["lin_api_key"] and [s.tenant_key for s in world.inserted] == [TENANT]
+    assert overlap.OVERLAPS_KEY not in quiet.kind_state and world.counted == []
 
 
 async def test_a_connected_source_counts_by_the_tenant_its_turn_kept(
@@ -152,10 +209,10 @@ async def test_a_connected_source_counts_by_the_tenant_its_turn_kept(
         owner_subject="ada@example.com",
     )
     quiet = _turn(full=True, mirror=MIRROR)
-    await overlap.after_turn(person, quiet, deadline=0.0)
+    await overlap.after_turn(person, {}, quiet, deadline=0.0)
     assert overlap.OVERLAPS_KEY not in quiet.kind_state  # no tenant known yet
     turn = _turn(full=True, mirror=MIRROR, kind_state={source_covering.TENANT_STATE: TENANT})
-    await overlap.after_turn(person, turn, deadline=0.0)
+    await overlap.after_turn(person, {}, turn, deadline=0.0)
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {
         "sid-docs": 7,
         "sid-teams": 3,

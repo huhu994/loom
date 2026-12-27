@@ -24787,7 +24787,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      source's tenant and an admin's reason in two new keys of a native row's
      `options_json` (`tenant_key`, `duplicate_reason`); N-1 rewrites a row's options
      from the keys it knows and drops both, so N learns the tenant again after the
-     source's next full listing, and the reason is set again with
+     source's next turn that ends ok, and the reason is set again with
      `knowledge.source.update`. An N-1 replica names `duplicate_reason` in `ignored_args`
      on `knowledge.source.add` and `knowledge.source.update`, answers no `warnings`,
      `covered` or `overlaps`, and `connection.list` from N-1 answers no `covered`. A

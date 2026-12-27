@@ -4,7 +4,7 @@ items that copy admits its owner to, and an add of a registered tenant warns
 
 A defect these fail on: a copy covering an owner who does not read its namespace, or one
 a read withholds; a failed read that covers; a second central source of one namespace
-that hides the first's copies; a team turn's page decided an issue at a time; and a
+that hides the first's copies; a listing page decided an address at a time; and a
 covered copy retired outside the pass bound or past a legal hold."""
 
 from __future__ import annotations
@@ -22,17 +22,15 @@ from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.app import (
     catalog_stats,
     copy_freshness,
+    mirrors,
     source_access,
     source_covering,
     source_sync,
-    source_sync_linear_teams,
 )
 from server.knowledge.domain import access_list, modes
 from server.knowledge.domain.connected_accounts import ConnectedAccount
-from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
 from server.knowledge.store import connected_accounts as account_store
-from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role
@@ -100,6 +98,7 @@ class _World:
         self.role: Role | None = Role.VIEWER
         # Namespaces where the owner's role differs from `role`.
         self.roles: dict[str, Role | None] = {}
+        self.role_reads: list[str] = []
         self.spellings = [OWNER, "Ada.L@Example.com"]
         self.listed_at: datetime | None = NOW - timedelta(seconds=60)
         self.reads: list[list[tuple[str, str]]] = []
@@ -109,7 +108,7 @@ class _World:
         monkeypatch.setattr(source_access, "now", lambda: NOW)
         monkeypatch.setattr(sharing, "person_role", self._role)
         monkeypatch.setattr(aliases, "aliases_of", self._aliases)
-        monkeypatch.setattr(mirrors_repo, "mirrors_of", self._mirrors)
+        monkeypatch.setattr(mirrors, "mirrors_of", self._mirrors)
         monkeypatch.setattr(access_store, "listings", self._listings)
 
     async def _shared(self, org: str, kinds: Any, **_kw: Any) -> list[KnowledgeSource]:
@@ -128,6 +127,7 @@ class _World:
         if "role" in self.fail:
             raise RuntimeError("grants down")
         assert (org, person) == (ORG, OWNER)
+        self.role_reads.append(namespace)
         return self.roles.get(namespace, self.role)
 
     async def _aliases(self, org: str, subject: str) -> list[str]:
@@ -251,6 +251,21 @@ async def test_a_per_item_copy_past_the_permission_bound_covers_nothing(
     assert not await cover.covers(_uri("https://linear.app/acme/issue/a"))
 
 
+async def test_a_per_item_copy_in_a_namespace_of_two_live_mirrors_covers_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def two_mirrors(org: str, namespaces: list[str], **_kw: Any) -> dict[str, str]:
+        return {MIRROR: "support", "acl-" + "f" * 24: "support"}
+
+    monkeypatch.setattr(mirrors, "mirrors_of", two_mirrors)
+    world.sources = [PERSON, PER_ITEM]
+    world.item_copy("https://linear.app/acme/issue/a", _listed(emails=(OWNER,)))
+    cover = await _cover()
+    # No read binds a per-item copy while its namespace has two live mirrors.
+    assert not await cover.covers(_uri("https://linear.app/acme/issue/a"))
+    assert world.reads == []
+
+
 async def test_a_failed_spelling_read_drops_only_the_per_item_copies(world: _World) -> None:
     world.sources = [PERSON, WIDE, PER_ITEM]
     world.fail.add("aliases")
@@ -327,10 +342,6 @@ async def test_a_page_store_tenant_is_the_workspace_its_connection_was_granted_i
         await source_covering.connected_tenant(PAGES, {"tenant_key": "notion:ws1"}) == "notion:ws1"
     )
     assert await source_covering.connected_tenant(PERSON, {}) == ""  # a tracker asks its turn
-    # A tracker's team turn keeps the organization it read.
-    assert (
-        await source_covering.connected_tenant(PERSON, {linear_kind.ORG_STATE: "org-1"}) == TENANT
-    )
 
 
 async def test_a_tracker_learns_its_tenant_with_the_token_its_turn_holds(
@@ -541,26 +552,4 @@ async def test_two_central_sources_of_one_namespace_each_cover_their_own_copies(
     assert await cover.covers(_uri("https://linear.app/acme/issue/a"))
     assert await cover.covers(_uri("https://linear.app/acme/issue/b"))
     assert len(world.reads) == 1
-
-
-async def test_a_team_turn_decides_a_page_of_issues_in_one_read(world: _World) -> None:
-    team = "team-1"
-    t = source_sync_linear_teams._Turn(
-        PERSON,
-        _pass(),
-        source_sync.TurnResult(),
-        org_id="org-1",
-        every=True,
-        reading=frozenset({team}),
-    )
-    ids = [f"issue-{n}" for n in range(3)]
-    nodes = [{"id": i, "team": {"id": team}, "updatedAt": "2026-11-30T00:00:00.000Z"} for i in ids]
-    for i in ids:
-        world.wide_copy(t.uri("issue", i).removesuffix(f"#{PERSON_SID}"))
-    cover = await source_covering.cover_for(PERSON, {})
-    assert cover is not None and cover.tenant == ""
-    with source_covering.bound(cover):
-        source_covering.learned("org-1")  # as the turn does once it read the organization
-        assert await source_sync_linear_teams._issues(t, nodes) == "ok"
-    assert cover.tenant == TENANT and cover.covered == 3
-    assert len(world.reads) == 1  # the page, decided together before its first issue
+    assert world.role_reads == ["eng"]  # the namespace's grants, read once for both

@@ -18,6 +18,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
     KnowledgeSourceOverlap,
     KnowledgeSourceRegistration,
+    KnowledgeSourceRotateInput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceWarning,
 )
@@ -26,7 +27,7 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 KEY = (ORG, NS, "design-decks")
@@ -82,6 +83,9 @@ def test_a_reason_is_at_most_its_bound_and_for_a_shared_credential_alone(
 ) -> None:
     with pytest.raises(InputError):
         _add(duplicate_reason="x" * (domain.DUPLICATE_REASON_CHARS + 1))
+    with pytest.raises(InputError):
+        _add(duplicate_reason="   ")  # stripped before its length is checked
+    assert _update(duplicate_reason="  ").duplicate_reason == ""  # an update's clear
     e = _refused(
         app.handle_knowledge_source_add(
             _add(credential_mode="connected", credential="", duplicate_reason="why")
@@ -132,6 +136,24 @@ def test_update_sets_and_clears_the_reason_alone(fake: _Store, registered: list[
     fake.rows[KEY] = dataclasses.replace(fake.rows[KEY], credential_mode="crawl")
     e = _refused(app.handle_knowledge_source_update(_update(duplicate_reason="why")))
     assert e.extra["reason"] == "duplicate_reason"
+
+
+@pytest.mark.parametrize("tenant", ["notion:ws-2", ""], ids=["another workspace", "unanswered"])
+def test_a_rotation_keeps_the_tenant_its_new_credential_reads(
+    fake: _Store, registered: list[str], monkeypatch: pytest.MonkeyPatch, tenant: str
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert fake.rows[KEY].tenant_key == TENANT
+    new = SECRET.replace("a@b", "c@d")
+
+    async def rotated_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
+        assert credential == new
+        return tenant
+
+    monkeypatch.setattr(app, "_added_tenant", rotated_tenant)
+    body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="design-decks", credential=new)
+    asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert fake.rows[KEY].tenant_key == tenant
 
 
 @pytest.mark.parametrize("connected", [False, True])

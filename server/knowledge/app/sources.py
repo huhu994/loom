@@ -3445,7 +3445,7 @@ async def _add_shared(
         tier=tier,
         tier_override=tier_override,
         tenant_key=tenant,
-        duplicate_reason=(input.duplicate_reason or "").strip(),
+        duplicate_reason=input.duplicate_reason or "",
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
@@ -3490,9 +3490,10 @@ async def _add_shared(
 
 
 async def _added_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
-    """The tenant key a source added with `credential` keeps (`source_covering`): '' for a
-    kind that reports none and when the upstream does not answer, which leaves the add
-    unwarned and the source's first turn to learn it."""
+    """The tenant key a source added or rotated with `credential` keeps
+    (`source_covering`): '' for a kind that reports none and when the upstream does not
+    answer, which leaves an add unwarned and the source's next turn that ends ok to learn
+    it."""
     if kind not in source_covering.TENANT_KINDS:
         return ""
     try:
@@ -4211,6 +4212,10 @@ async def _rotate(
         # A credential that reads no participants would write each later copy for its
         # host and groups alone.
         _require_participants_readable(probe)
+    # A shared source's tenant is its credential's: a token of another workspace may pass
+    # the probe.
+    shared = src.credential_mode == "shared"
+    tenant = await _added_tenant(src.kind, input.credential, config) if shared else ""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -4231,10 +4236,12 @@ async def _rotate(
         from server.knowledge.app.source_push import retire
 
         await retire(fresh)
-        # Only the credential changes; every other column is carried forward, and a
-        # slack source's config is written back, which an older build's rewrite lost.
+        # Only the credential and the tenant it reads change; every other column is
+        # carried forward, and a slack source's config is written back, which an older
+        # build's rewrite lost.
         if fresh.kind == "slack":
             fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
+        fresh = dataclasses.replace(fresh, tenant_key=tenant)
         await store.insert_source(_with_credential(fresh, input.credential))
         await _stop_revoked_clock(fresh)
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
@@ -5148,7 +5155,6 @@ async def _set_duplicate_reason(
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
     await require_source_admin(input.org, input.namespace)
-    reason = reason.strip()
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.duplicate_reason != reason:

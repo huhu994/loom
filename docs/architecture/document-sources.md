@@ -2967,14 +2967,15 @@ a page store's workspace, a tracker's organization or a chat workspace's team. T
 key is `<kind>:<tenant id>` as the upstream reports it to the credential
 (`server/knowledge/app/source_covering.py`), never the credential's subject, so two
 credentials of one tenant name one tenant. A shared source learns its tenant when it is
-added and keeps it in its options (`tenant_key`); a shared source that holds none learns
-it after its next turn that ends a full listing. A connected source keeps its tenant in
-its sync state. A page store's is the workspace its owner's connection was granted in,
-read from the connection. A tracker's is the organization its team turn keeps or reads
-before its first item, else asked of the upstream with the token its project turn
-already holds once the org has a central source of its kind. Covering never refreshes a
-connection. A kind whose upstream reports no tenant (Drive, GitHub, recordings) covers
-nothing and warns of nothing.
+added or its credential is rotated and keeps it in its options (`tenant_key`); a shared
+source that holds none asks for it after each turn that ends ok, one more upstream
+request, until it learns it. A connected source keeps its tenant in its sync state. A
+page store's is the workspace its owner's connection was granted in, read from the
+connection. A tracker's, whose connected source reads projects alone, is its
+organization, asked of the upstream with the token its project turn already holds once
+the org has a central source of its kind. Covering never refreshes a connection. A kind
+whose upstream reports no tenant (Drive, GitHub, recordings) covers nothing and warns of
+nothing.
 
 Before a connected page store or tracker turn fetches an item, it asks whether a central
 copy covers it:
@@ -3004,9 +3005,8 @@ the next pass decides it again. The check runs at every pass, so an item the cen
 copy retires, or stops admitting the owner to, is stored again at the next pass. A turn
 decides the addresses of each listing page it holds, up to 500 at a time, before it
 handles them, in as few statements as a parameter carries for every central copy
-together: a page store's listing, a tracker project's documents, and each page of a
-tracker team turn's issue, comment and data set streams and of its fetches by id. An
-address found otherwise, such as a page store's child page, is decided alone.
+together: a page store's listing and a tracker's project documents. An address found
+otherwise, such as a page store's child page, is decided alone.
 
 `knowledge.source.inspect` answers `covered` to the owner of a connected page store or
 tracker source once a turn counted it. The source card's Coverage section shows it as
@@ -3022,20 +3022,21 @@ characters, records why both are kept: it is sent with the add, or alone in a
 `knowledge.source.update` by a namespace admin, where `''` clears it, and inspect shows
 it.
 
-After a turn that ended a full and complete listing, a connected or central source counts
-the item addresses it and each other central registration of its tenant both hold, one
-statement per registration and at most 20 registrations, and keeps the counts in its
-sync state. Each statement reads the other registration's copies only at the stored
-addresses the source's own items would have there, on the documents table's key, so a
-person's small source counted against a large central one reads its own share of it.
-Inspect answers the counts as `overlaps`, most first, naming only the registrations in
-namespaces the caller reads. The counts hold no person data.
+After a turn that ended a full listing (a full and complete turn, or one that finished a
+page store's workspace walk or a chat source's channel walk), a connected or central
+source counts the item addresses it and each other central registration of its tenant
+both hold, one statement per registration and at most 20 registrations, and keeps the
+counts in its sync state. Each statement reads the other registration's copies only at
+the stored addresses the source's own items would have there, on the documents table's
+key, so a person's small source counted against a large central one reads its own share
+of it. Inspect answers the counts as `overlaps`, most first, naming only the
+registrations in namespaces the caller reads. The counts hold no person data.
 
 During a rolling upgrade an N-1 replica's connected turn stores every item: wider
 storage, never wider reads, since a connected copy reads for its owner alone
 ([rolling-upgrade rule 997](rolling-upgrades.md#the-rules)). An N-1 rewrite of a source's
 row drops `tenant_key` and `duplicate_reason`. The tenant is learned again after the next
-full listing, and a dropped reason is set again with an update.
+turn that ends ok, and a dropped reason is set again with an update.
 
 ### Org-wide crawl
 

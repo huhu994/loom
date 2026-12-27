@@ -1,16 +1,17 @@
 """The overlap of a source with the other registrations of its upstream tenant
 (docs/architecture/document-sources.md, "Covered items and duplicate registrations").
 
-After a turn of a source whose kind reports a tenant that ended a full and complete
-listing, the items it and each other central registration of the tenant both hold are
-counted, one statement per registration that reads the other's copies only at the
-source's own item addresses (`documents.shared_items`), and kept in the source's sync
+After a turn of a source whose kind reports a tenant that ended a full listing
+(`source_sync._ended_full_listing`: a full and complete turn, or a walk that moved its
+`full_listed_at`), the items it and each other central registration of the tenant both
+hold are counted, one statement per registration that reads the other's copies only at
+the source's own item addresses (`documents.shared_items`), and kept in the source's sync
 state (`OVERLAPS_KEY`), where `knowledge.source.inspect` reads them; any other turn
 leaves the counts the state holds. A source holding its own credential whose options hold
-no tenant yet learns it here, asked of the upstream once and written into its row
-(`source_covering.shared_tenant`); a connected source's turn keeps its own in the turn's
-state. The counts hold no person data; a read that fails leaves the counts the state
-holds.
+no tenant learns it after any turn that ends ok, asked of the upstream and written into
+its row (`source_covering.shared_tenant`); a connected source's turn keeps its own in the
+turn's state. The counts hold no person data; a read that fails leaves the counts the
+state holds.
 """
 
 from __future__ import annotations
@@ -45,42 +46,74 @@ OVERLAPS_KEY = "overlaps"
 MAX_REGISTRATIONS = 20  # not a setting: bounds one turn's statements and its stored state
 
 
-async def after_turn(src: KnowledgeSource, turn: TurnResult, *, deadline: float) -> None:
-    """Count `src`'s overlaps into `turn`'s kind state (`OVERLAPS_KEY`) after a turn that
-    ended a full and complete listing; first learn and keep its tenant when its options
-    hold none. The turn's `mirror` names a mirrored source's home. Never raises."""
-    if not (src.credential_mode == "connected" or source_covering.central(src)):
+async def after_turn(
+    src: KnowledgeSource, state: dict[str, str], turn: TurnResult, *, deadline: float
+) -> None:
+    """After a turn of `src` from its sync `state`: a central source whose options hold no
+    tenant learns and keeps it once the turn ended ok, and, when the turn ended a full
+    listing, `src`'s overlaps are counted into `turn`'s kind state (`OVERLAPS_KEY`). The
+    turn's `mirror` names a mirrored source's home. Never raises."""
+    if src.kind not in source_covering.TENANT_KINDS:
         return
-    if not (turn.full and turn.complete):
+    if src.credential_mode == "connected":
+        # Its turn kept it in its state, learned with the token the turn held.
+        tenant = str(turn.kind_state.get(source_covering.TENANT_STATE) or "")
+    elif not source_covering.central(src):
         return
+    elif src.tenant_key or turn.status != "ok":
+        tenant = src.tenant_key
+    else:
+        tenant = await _learned(src, deadline)
+    if not tenant:
+        return
+    from server.knowledge.app import source_sync  # it imports this module
+
     try:
-        if src.credential_mode == "connected":
-            # Its turn kept it in its state, learned with the token the turn held.
-            tenant = str(turn.kind_state.get(source_covering.TENANT_STATE) or "")
-        else:
-            tenant = await source_covering.shared_tenant(src, deadline=deadline)
-            if tenant and not src.tenant_key:
-                await _keep_tenant(src, tenant)
-        own = _copies(src, turn.mirror)
-        if not tenant or own is None:
+        if not await source_sync._ended_full_listing(src, state, turn):
             return
-        found = await source_covering.registrations_of(src.org, tenant)
-        others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
-        with sequential_reads():
-            homes = await source_covering.live_homes(
-                src.org, (r.namespace for r in others if r.access == MIRRORED_ACCESS)
-            )
-        counts: dict[str, int] = {}
-        for other in others:
-            theirs = _copies(other, homes.get(other.namespace, ""))
-            if theirs is not None:
-                counts[other.source_id] = await documents.shared_items(src.org, own, theirs)
+        counts = await _counted(src, tenant, turn.mirror)
     except Exception as e:  # noqa: BLE001 — a count that does not read keeps the stored one
         log.warning(
             "source %s: overlaps not counted: %s", log_value(src.source_id), type(e).__name__
         )
         return
-    turn.kind_state[OVERLAPS_KEY] = counts
+    if counts is not None:
+        turn.kind_state[OVERLAPS_KEY] = counts
+
+
+async def _learned(src: KnowledgeSource, deadline: float) -> str:
+    """The tenant key of `src`, a central source whose options hold none, asked of its
+    upstream by `deadline` and written into its row; '' when it does not answer."""
+    try:
+        tenant = await source_covering.shared_tenant(src, deadline=deadline)
+        if tenant:
+            await _keep_tenant(src, tenant)
+    except Exception as e:  # noqa: BLE001 — an unlearned tenant is asked again after the next turn
+        log.warning("source %s: tenant not learned: %s", log_value(src.source_id), type(e).__name__)
+        return ""
+    return tenant
+
+
+async def _counted(src: KnowledgeSource, tenant: str, mirror: str) -> dict[str, int] | None:
+    """{other registration's source id: items it and `src` both hold} for the other
+    central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name;
+    None while `src` is mirrored and `mirror` unknown."""
+    own = _copies(src, mirror)
+    if own is None:
+        return None
+    from server.knowledge.app import mirrors  # it imports this module through sources
+
+    found = await source_covering.registrations_of(src.org, tenant)
+    others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
+    homes = await mirrors.single_live_mirrors(
+        src.org, (r.namespace for r in others if r.access == MIRRORED_ACCESS)
+    )
+    counts: dict[str, int] = {}
+    for other in others:
+        theirs = _copies(other, homes.get(other.namespace, ""))
+        if theirs is not None:
+            counts[other.source_id] = await documents.shared_items(src.org, own, theirs)
+    return counts
 
 
 def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:

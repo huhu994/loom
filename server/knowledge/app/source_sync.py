@@ -1648,10 +1648,10 @@ async def _kind_turn(
     upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
     same budget; the links catch-up, which fetches nothing, follows on what the pass bound
     leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
-    items whose record the source wrote that read `pending`; then its overlap with the
-    other registrations of its upstream is counted (`overlap.after_turn`). Raises
-    SourceGone, and `mirror_readiness.NotServing` once readiness is not green
-    (`_sync_turn`)."""
+    items whose record the source wrote that read `pending`; then its upstream's tenant is
+    learned and its overlap with the other registrations of that tenant counted
+    (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing` once
+    readiness is not green (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1682,8 +1682,9 @@ async def _kind_turn(
             # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
-            # What it holds in common with the other registrations of its upstream.
-            await overlap.after_turn(src, turn, deadline=run.budget.stop_after)
+            # Its upstream's tenant, and what it holds in common with the other
+            # registrations of that tenant.
+            await overlap.after_turn(src, state, turn, deadline=run.budget.stop_after)
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
         turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
