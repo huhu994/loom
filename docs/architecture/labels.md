@@ -1417,8 +1417,9 @@ account of its label:
 - **Ops.** An op that writes and may take content is marked `stores_content` (it computes
   a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
   (it takes `labels`), or is listed with why: it stores no row of such a table, it
-  rewrites or tombstones rows it read with their label columns, or it stores content
-  without a computed label yet. An op may take content when its input has a field a tag
+  rewrites or tombstones rows it read with their label columns, it stores a conversation
+  turn (`stores_turns`) with the per-item outcome alone, or it stores content without a
+  computed label yet. An op may take content when its input has a field a tag
   or name rule calls content (`content_fields`), a string field no rule classifies
   (`unclassified`: input models need not classify their fields, so a text field under any
   other name counts), or when a hook sends it session text (`session_content`). An op
@@ -2879,9 +2880,15 @@ only where the request's label condition admits it, and a read of the turn by it
 keeps to the label sets of the copies it admits (`TurnHome.label_sets`): a copy another
 reader holds reads as absent, so the request stores its own turn under the msg_id and its
 answer tells it nothing of the other. The msg_id is looked up before the turn's label, so a
-re-sent turn writes nothing, records no label set and meets none of a label's refusals. Two
-turns under one msg_id in the shadow share that key's vector row, as two agents' turns
-under one msg_id do in a namespace: the vector of the one stored second is not written. The
+re-sent turn writes nothing, records no label set and meets none of a label's refusals. Each
+copy keeps its own insert identity, saved owner and saved flags, and a save, an unsave or an
+undo reads and changes only the copies the request admits. Two copies under one msg_id in
+the shadow share that key's vector row, as two agents' turns under one msg_id do in a
+namespace: the copy stored second writes no vector (`StoredEmbedding.key_held`) and answers
+as one stored with its own, so its reader finds it by the thread's reads and the lexical
+search, never by the vector search. Under the Postgres authority a turn's head is keyed
+without its label set: a save of one copy refuses another reader's save of theirs under the
+same key, and an undo of one reader's import tombstones another's unsaved copy under it. The
 reads of a thread take the label condition on each row, so a shared conversation serves a
 kept turn to its person alone and a labelled one to the readers every item admits. A
 session's numbering numbers the turns of both names together under the thread's namespace,
@@ -2903,7 +2910,8 @@ erased with the session. `conversation.undo_import` reads, counts and tombstones
 under both names.
 
 A turn's row keeps its namespace's retention by the name it is stored under: a shadow turn
-takes its org's default, as every shadow row does, whatever its namespace sets. A
+takes its org's default, as every shadow row does, whatever its namespace sets. An import
+drawn into the shadow is held to that window, and one already past it answers `deleted`. A
 declassification lifts namespace entries, which no turn carries, so it reaches no turn
 (`declassify.NOT_REWRITTEN`).
 
