@@ -66,8 +66,8 @@ async def handle_connection_list(input: ConnectionListInput) -> ConnectionListOu
 
 async def _covered(org: str, subject: str) -> dict[str, int]:
     """{kind: the items `subject`'s active connected sources of the kind left to a central
-    copy at their last turns} (`source_covering.COVERED_KEY`), each read from the source's
-    own sync state under its namespace's live mirror, where its turns write it, as
+    copy at their last complete turns} (`source_covering.COVERED_KEY`), each read from the
+    source's own sync state under its namespace's live mirror, where its turns write it, as
     inspect reads it (`mirrors.live_mirrors`): three statements whatever the count. A kind
     none of whose sources counted any is absent, and every kind when a read fails, which
     is noted."""

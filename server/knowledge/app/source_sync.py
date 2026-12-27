@@ -524,6 +524,10 @@ class TurnResult:
     waits: dict[str, list[Any]] = field(default_factory=dict)
     # The turn read the stored waits; one that never did leaves them as stored.
     waits_read: bool = False
+    # The files a central copy covers whose own read the turn sent (`_left_to_cover`): a
+    # failed read waits as a fetch does, but one given up leaves no copy unconverted, as
+    # the central copy serves the item. Never stored.
+    covered_reads: set[str] = field(default_factory=set)
     # Files whose write a required regression suite holds: id -> the record
     # (`hold_for_checks`). Read and stored with the waits.
     checks_held: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -568,7 +572,7 @@ class TurnResult:
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
     # from the mirror's documents is written there (`_write_state`).
     mirror: str = ""
-    # That mirror's sync-state row as `_ended_full_listing` read it, once a turn: the
+    # That mirror's sync-state row as `ended_full_listing` read it, once a turn: the
     # overlap count and the unread record both ask it. Never stored.
     mirror_row: dict[str, str] | None = None
     # The turn failed because the owner disconnected the worker account a copied source
@@ -1878,9 +1882,7 @@ async def _end_turn(
     return recorded
 
 
-async def _ended_full_listing(
-    src: KnowledgeSource, state: dict[str, str], turn: TurnResult
-) -> bool:
+async def ended_full_listing(src: KnowledgeSource, state: dict[str, str], turn: TurnResult) -> bool:
     """`_ends_full_listing` against the row `_date_full_listings` tests, the one the turn's
     sync state is written to: the namespace row `state`, or a mirrored source's mirror
     row, read only when a walk time decides it, and once a turn (`TurnResult.mirror_row`):
@@ -1906,11 +1908,11 @@ async def _record_unread(
     turn: TurnResult,
 ) -> Summary | None:
     """The summary of what the turn did not read when it ended a complete full listing
-    (`_ended_full_listing`), into the kind state its sync state is written with: before
+    (`ended_full_listing`), into the kind state its sync state is written with: before
     the sources lease, so a slow insert holds none. A read or a record that fails leaves
     the summary the state had (None)."""
     try:
-        if not await _ended_full_listing(src, state, turn):
+        if not await ended_full_listing(src, state, turn):
             return None
         summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
     except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
@@ -3313,7 +3315,8 @@ async def _left_to_cover(
     pass bound as a fetch does, is not sent once fetches stop or while the item is given
     up on this revision, and keeps the item's wait as a fetch does: a failure that may
     pass is charged (`wait`) and, past its passes, gives the read up until the item
-    changes. False when the turn must stop listing."""
+    changes, counting no copy unconverted on any turn (`covered_reads`). False when the
+    turn must stop listing."""
     file_id = str(f["id"])
     stored = prior["source_uri"] if prior is not None else ""
     cover.leave(stored)
@@ -3328,6 +3331,7 @@ async def _left_to_cover(
     if _fetches_stopped(run, turn):
         return False
     run.left -= 1
+    turn.covered_reads.add(file_id)
     outcome = await streak_checked(src, turn, await read_covered())
     if outcome == "stop":
         return False
@@ -3965,17 +3969,18 @@ def wait(
 
 def _charge(f: dict[str, Any], turn: TurnResult, reason: str, error: str) -> str:
     """One more pass this file waited on its revision; unconverted once it waited
-    `failures.GIVE_UP_PASSES`, else the turn stays incomplete. `waiting`: the entry stays
-    once exhausted too, so a given-up file is tried again only when it changes or
+    `failures.GIVE_UP_PASSES`, but for the read of an item a central copy covers
+    (`TurnResult.covered_reads`), else the turn stays incomplete. `waiting`: the entry
+    stays once exhausted too, so a given-up file is tried again only when it changes or
     `start_waits` grants a retry."""
     file_id, revision = str(f["id"]), str(f.get("modifiedTime") or "")
     entry = _waiting(turn, f)
     passes = entry[1] + 1 if entry is not None else 1
     turn.waits[file_id] = [revision, passes, reason]
-    if passes >= failures.GIVE_UP_PASSES:
-        turn.unconverted_for(reason)
-    else:
+    if passes < failures.GIVE_UP_PASSES:
         turn.fail("failed", error[:200])
+    elif file_id not in turn.covered_reads:
+        turn.unconverted_for(reason)
     return "waiting"
 
 
@@ -5322,6 +5327,7 @@ __all__ = [
     "capped",
     "client_error",
     "counted",
+    "ended_full_listing",
     "fetch_refused",
     "file_gone",
     "forget_files",

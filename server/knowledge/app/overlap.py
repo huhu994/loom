@@ -2,16 +2,18 @@
 (docs/architecture/document-sources.md, "Covered items and duplicate registrations").
 
 After a turn of a source whose kind reports a tenant that ended a full listing
-(`source_sync._ended_full_listing`: a full and complete turn, or a walk that moved its
+(`source_sync.ended_full_listing`: a full and complete turn, or a walk that moved its
 `full_listed_at`), the items it and each other central registration of the tenant both
 hold are counted, one statement per registration that reads the other's copies only at
 the source's own item addresses (`documents.shared_items`), and kept in the source's sync
 state (`OVERLAPS_KEY`), where `knowledge.source.inspect` reads them; any other turn
-leaves the counts the state holds. A source holding its own credential whose options hold
-no tenant learns it after any turn that ends ok, asked of the upstream and written into
-its row (`source_covering.shared_tenant`); a connected source's turn keeps its own in the
-turn's state. The counts hold no person data; a read that fails leaves the counts the
-state holds.
+leaves the counts the state holds. A count that describes a shared source's copies read
+per item, the source's own or the other registration's, goes only to a caller shown a
+mirror's figures (`shown`, `sources._fill_overlaps`). A source holding its own credential
+whose options hold no tenant learns it after any turn that ends ok, asked of the upstream
+and written into its row (`source_covering.shared_tenant`); a connected source's turn
+keeps its own in the turn's state. The counts hold no person data; a read that fails
+leaves the counts the state holds.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from server.core.ch import sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
 from server.knowledge.app import source_covering
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
@@ -69,7 +72,7 @@ async def after_turn(
     from server.knowledge.app import source_sync  # it imports this module
 
     try:
-        if not await source_sync._ended_full_listing(src, state, turn):
+        if not await source_sync.ended_full_listing(src, state, turn):
             return
         counts = await _counted(src, tenant, turn.mirror)
     except Exception as e:  # noqa: BLE001 — a count that does not read keeps the stored one
@@ -147,17 +150,20 @@ async def _keep_tenant(src: KnowledgeSource, tenant: str) -> None:
 
 
 async def shown(
-    src: KnowledgeSource, detail: Mapping[str, Any]
+    src: KnowledgeSource, detail: Mapping[str, Any], *, figures: bool
 ) -> list[KnowledgeSourceOverlap] | None:
     """`src`'s overlaps as its sync-state `detail` holds them, the most first, each other
     registration that is still active named where the caller reads its namespace and
-    unnamed elsewhere; None before a turn counted them."""
+    unnamed elsewhere; None before a turn counted them. A count against a registration
+    whose copies are read per item (`counts_shown`) describes copies only some readers of
+    its namespace read, so it goes only to a caller shown such figures (`figures`,
+    `sources.mirror_figures_shown`)."""
     stored = detail.get(OVERLAPS_KEY)
     if not isinstance(stored, dict):
         return None
     counts = {str(k): v for k, v in stored.items() if type(v) is int and v >= 0}
     rows = await source_store.latest_by_id(src.org, sorted(counts))
-    live = [r for r in rows if r.active and r.source_id in counts]
+    live = [r for r in rows if r.active and r.source_id in counts and (figures or counts_shown(r))]
     readable = set(
         await authz.readable_among(
             src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"

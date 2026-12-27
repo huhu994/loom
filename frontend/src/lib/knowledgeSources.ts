@@ -1449,14 +1449,16 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
-  /** Of a connected page store or tracker source, to its owner: the items its last pass did
-   *  not store because a shared source of the same upstream holds them and admits the owner,
-   *  who reads them there. Null or absent before a pass counted them, to anyone else, for any
-   *  other source and from an older server; the Coverage section shows it above 0 only. */
+  /** Of a connected page store or tracker source, to its owner: the items its last complete
+   *  pass did not store because a shared source of the same upstream holds them and admits
+   *  the owner, who reads them there. Null or absent before such a pass counted them, to
+   *  anyone else, for any other source and from an older server; the Coverage section shows
+   *  it above 0 only. */
   covered?: number | null;
   /** To a caller shown the source's details: the items it and each other registration of
-   *  its upstream both hold, the most first. Null or absent before a pass counted them, to
-   *  anyone else and from an older server. */
+   *  its upstream both hold, the most first; a count of copies read per item, a shared
+   *  source's own or the other registration's, goes to a platform admin alone. Null or
+   *  absent before a pass counted them, to anyone else and from an older server. */
   overlaps?: KnowledgeSourceOverlap[] | null;
   /** To a caller shown the source's details: why an administrator keeps it beside another
    *  registration of its upstream; "" for none, absent from an older server. */

@@ -2405,10 +2405,10 @@ async def _fill_coverage(
     mirror_figures_shown: bool,
     sync_block_shown: Container[str],
     include_samples: bool = False,
-) -> None:
-    """Read the mirror once for progress, last good passes and unread items.
-    Only sources in `sync_block_shown` show their last good pass. Only inspect asks
-    for sampled items. The viewer must administer the namespace to see unread counts."""
+) -> source_passes.MirrorSide:
+    """Read the mirror once for progress, last good passes and unread items, and answer
+    that read. Only sources in `sync_block_shown` show their last good pass. Only inspect
+    asks for sampled items. The viewer must administer the namespace to see unread counts."""
     side = await source_passes.mirror_side(
         org, namespace, found, mirror_figures_shown=mirror_figures_shown
     )
@@ -2436,6 +2436,7 @@ async def _fill_coverage(
         entry.unread = unread.get(src.name)
         shown = covered[src.name]
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+    return side
 
 
 async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
@@ -2781,8 +2782,8 @@ async def handle_knowledge_source_inspect(
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
-        await _fill_overlaps(src, output, detail, details=details)
+        side = await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        await _fill_overlaps(src, output, detail, side, details=details)
         return output
 
 
@@ -2790,42 +2791,54 @@ async def _fill_overlaps(
     src: KnowledgeSource,
     output: KnowledgeSourceInspectOutput,
     detail: Mapping[str, Any],
+    side: source_passes.MirrorSide,
     *,
     details: bool,
 ) -> None:
     """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
     its details: the items a connected source of a kind that covers left to a central copy
-    at its last turn, None before a turn counted them, and the items each other
-    registration of its upstream also holds, from the sync state its turns write them to:
-    a mirrored source's own row under its namespace's mirror, else the namespace row's
-    `detail`. A state that does not read leaves them out and is noted."""
+    at its last complete turn, None before such a turn counted them, and the items each
+    other registration of its upstream also holds (`overlap.shown`), from the sync state
+    its turns write them to: the namespace row's `detail`, or a mirrored source's own row
+    under its namespace's mirror. A count describes copies of both registrations, so a
+    shared source whose copies are read per item answers its overlaps only to a caller
+    shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds, the
+    request's one read of the mirror (`_fill_inspected_coverage`). A connected source's
+    owner, who reads every copy of it, reads its row as that read does. A state that does
+    not read leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason
-    covering = src.credential_mode == "connected" and src.kind in source_covering.TENANT_KINDS
-    if not (covering or source_covering.central(src)):
+    if src.kind not in source_covering.TENANT_KINDS:
+        return
+    figures = mirror_figures_shown()
+    connected = src.credential_mode == "connected"
+    if not (connected or (source_covering.central(src) and (figures or counts_shown(src)))):
         return
     try:
         if src.access == domain.MIRRORED_ACCESS:
-            detail = await _mirror_detail(src)
-        if covering:
+            if not figures:
+                side = await _owner_mirror_side(src)
+            if side.failed:
+                return  # `mirror_side` noted it
+            detail = side.states.get(src.source_id, {})
+        if connected:
             covered = detail.get(source_covering.COVERED_KEY)
             output.covered = covered if type(covered) is int else None
-        output.overlaps = await overlap.shown(src, detail)
+        output.overlaps = await overlap.shown(src, detail, figures=figures)
     except Exception as e:  # noqa: BLE001 — the overlap counts must not fail the source's inspect
         degradations.partial("knowledge.source.inspect", "overlaps_unread", e)
 
 
-async def _mirror_detail(src: KnowledgeSource) -> dict[str, Any]:
-    """The sync-state detail a mirrored source's turns write under its namespace's live
-    mirror, sequentially, as the handler's own state; {} while the namespace has none."""
-    from server.knowledge.app import mirrors  # it imports this module
-
-    if not (mirror := await mirrors.live_mirror(src.org, src.namespace)):
-        return {}
+async def _owner_mirror_side(src: KnowledgeSource) -> source_passes.MirrorSide:
+    """The mirror side of `src`, a connected source, for its owner, who is shown its own
+    copies' figures: marked and private as `source_passes.mirror_side` reads it, and
+    sequential as the handler's own state read; empty while the namespace has no live
+    mirror and for a request that cannot be marked."""
     with sequential_reads():
-        states = await store.read_states(src.org, mirror, {src.source_id: src.source_id})
-    return _state_detail(states.get(src.source_id))
+        return await source_passes.mirror_side(
+            src.org, src.namespace, [src], mirror_figures_shown=True
+        )
 
 
 async def _boards_shown(src: KnowledgeSource, *, details: bool) -> dict[str, Any]:
@@ -2993,7 +3006,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
-) -> None:
+) -> source_passes.MirrorSide:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
     sequential consistency as that read: inspect right after a turn shows the pass it
@@ -3001,7 +3014,7 @@ async def _fill_inspected_coverage(
     not read is read here once, only for a caller shown the source's counts or one whose
     unread record that row holds (an administrator of the namespace, of a source not every
     item of which is private). The mirror is read once for both, for a caller shown its
-    figures."""
+    figures, and that read is answered."""
     figures_shown = mirror_figures_shown()
     reread = not _inspect_reads_state(src, details) and (
         figures_shown
@@ -3012,7 +3025,7 @@ async def _fill_inspected_coverage(
         if reread:
             states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             detail = _state_detail(states.get(src.name))
-        await _fill_coverage(
+        return await _fill_coverage(
             src.org,
             src.namespace,
             [src],
@@ -3426,7 +3439,7 @@ async def _add_shared(
         await slack_sources.require_one_audience(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
         )
-    tenant = await _added_tenant(kind, input.credential, config)
+    tenant = await _added_tenant(kind, input.credential, config, op="knowledge.source.add")
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
@@ -3489,17 +3502,17 @@ async def _add_shared(
     return out
 
 
-async def _added_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
+async def _added_tenant(kind: str, credential: str, config: dict[str, Any], *, op: str) -> str:
     """The tenant key a source added or rotated with `credential` keeps
     (`source_covering`): '' for a kind that reports none and when the upstream does not
-    answer, which leaves an add unwarned and the source's next turn that ends ok to learn
-    it."""
+    answer, which `op` notes (`tenant_unread`): an add then checks no other registration,
+    and the source's next turn that ends ok learns it."""
     if kind not in source_covering.TENANT_KINDS:
         return ""
     try:
         tenant = await source_covering.tenant_id(kind, credential, config)
-    except Exception as e:  # noqa: BLE001 — an unanswered tenant only leaves the add unwarned
-        log.warning("source add: the upstream tenant did not read: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — an unanswered tenant must not refuse the add
+        degradations.partial(op, "tenant_unread", e)
         return ""
     return source_covering.key_of(kind, tenant)
 
@@ -4215,7 +4228,11 @@ async def _rotate(
     # A shared source's tenant is its credential's: a token of another workspace may pass
     # the probe.
     shared = src.credential_mode == "shared"
-    tenant = await _added_tenant(src.kind, input.credential, config) if shared else ""
+    tenant = (
+        await _added_tenant(src.kind, input.credential, config, op="knowledge.source.rotate")
+        if shared
+        else ""
+    )
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.

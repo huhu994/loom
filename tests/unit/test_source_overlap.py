@@ -225,7 +225,7 @@ async def test_a_mirrored_turn_reads_its_mirror_row_once(
     await overlap.after_turn(TEAMS, {}, walked, deadline=0.0)
     assert walked.kind_state[overlap.OVERLAPS_KEY] == {"sid-docs": 7, "sid-ledger": 0}
     # The unread record asks the same of the turn and reads the row no more.
-    assert await source_sync._ended_full_listing(TEAMS, {}, walked)
+    assert await source_sync.ended_full_listing(TEAMS, {}, walked)
     assert reads == [MIRROR]
 
 
@@ -273,10 +273,35 @@ async def test_inspect_names_only_active_registrations_the_caller_reads(
     monkeypatch.setattr(source_store, "latest_by_id", latest_by_id)
     monkeypatch.setattr(authz, "readable_among", readable)
     detail = {overlap.OVERLAPS_KEY: {"sid-teams": 3, "sid-ledger": 9, "sid-gone": 4, "x": "y"}}
-    shown = await overlap.shown(WIKI, detail)
+    shown = await overlap.shown(WIKI, detail, figures=True)
     assert shown is not None
     assert [(o.namespace, o.name, o.items) for o in shown] == [
         ("", "", 9),
         ("support", "teams", 3),
     ]
-    assert await overlap.shown(WIKI, {}) is None
+    assert await overlap.shown(WIKI, {}, figures=True) is None
+
+
+async def test_a_count_against_copies_read_per_item_goes_to_a_caller_shown_their_figures(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader below platform admin is shown how many items a registration
+    whose copies are read per item also holds: a count of copies some readers of its
+    namespace may not read."""
+
+    async def latest_by_id(org: str, ids: list[str]) -> list[KnowledgeSource]:
+        return [s for s in [TEAMS, LEDGER] if s.source_id in ids]
+
+    async def readable(org: str, namespaces: list[str], *, unverified: str) -> list[str]:
+        return namespaces
+
+    monkeypatch.setattr(source_store, "latest_by_id", latest_by_id)
+    monkeypatch.setattr(authz, "readable_among", readable)
+    detail = {overlap.OVERLAPS_KEY: {"sid-teams": 3, "sid-ledger": 9}}
+    reader = await overlap.shown(WIKI, detail, figures=False)
+    assert reader is not None and [(o.name, o.items) for o in reader] == [("ledger", 9)]
+    admin = await overlap.shown(WIKI, detail, figures=True)
+    assert admin is not None and [(o.name, o.items) for o in admin] == [
+        ("ledger", 9),
+        ("teams", 3),
+    ]

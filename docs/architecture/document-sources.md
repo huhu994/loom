@@ -3025,12 +3025,14 @@ namespace's live mirror where the turns write it.
 An add of a shared source whose tenant another active central source holds stores the
 source and answers a `warnings` entry with `code: already_registered`. The warning names
 each such registration whose namespace the caller reads, and counts the others as
-"another registration (an org admin can see where)". `duplicate_reason`, at most 200
-characters, records why both are kept: it is sent with the add, or alone in a
-`knowledge.source.update` by a namespace admin, where `''` clears it, and inspect shows
-it. A chat source's add warns of nothing: sources of one team each read the channels they
-name, several of them in one namespace too, so a second one is no duplicate. The items two
-of them both hold are still counted, as below.
+"another registration (an org admin can see where)". An upstream that does not answer
+the credential's tenant leaves the add unchecked, which `degraded` names
+(`tenant_unread`), and the source learns its tenant after its next turn that ends ok.
+`duplicate_reason`, at most 200 characters, records why both are kept: it is sent with
+the add, or alone in a `knowledge.source.update` by a namespace admin, where `''` clears
+it, and inspect shows it. A chat source's add warns of nothing: sources of one team each
+read the channels they name, several of them in one namespace too, so a second one is no
+duplicate. The items two of them both hold are still counted, as below.
 
 After a turn that ended a full listing (a full and complete turn, or one that finished a
 page store's workspace walk or a chat source's channel walk), a connected or central
@@ -3040,7 +3042,11 @@ counts in its sync state. Each statement reads the other registration's copies o
 the stored addresses the source's own items would have there, on the documents table's
 key, so a person's small source counted against a large central one reads its own share
 of it. Inspect answers the counts as `overlaps`, most first, naming only the
-registrations in namespaces the caller reads. The counts hold no person data.
+registrations in namespaces the caller reads. A count describes the copies of both
+registrations, so one of copies read per item, a shared source's own or the other
+registration's, goes only to a platform admin whose request is not narrowed to an
+audience, as a mirrored source's other counts do, and is read from the request's one read
+of the mirror's row. The counts hold no person data.
 
 During a rolling upgrade an N-1 replica's connected turn stores every item: wider
 storage, never wider reads, since a connected copy reads for its owner alone

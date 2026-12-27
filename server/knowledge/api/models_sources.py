@@ -4851,8 +4851,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a
-    # registration in a namespace the caller does not read is shown unnamed. None before
-    # a pass counted them, to anyone else, and for a source whose tenant is unknown.
+    # registration in a namespace the caller does not read is shown unnamed. A count of
+    # copies read per item, a shared source's own or the other registration's, goes only
+    # to a platform admin. None before a pass counted them, to anyone else, and for a
+    # source whose tenant is unknown.
     overlaps: list[KnowledgeSourceOverlap] | None = None
     # To a caller shown the source's details: why an administrator keeps it beside another
     # registration of its upstream; '' none.

@@ -933,7 +933,8 @@ def test_a_covered_page_whose_blocks_keep_failing_is_given_up_and_keeps_its_chil
 ) -> None:
     """Fails when a covered page's block read that may pass fails every turn: nothing
     gives the page up, so a connected turn never ends ok and never writes the listing
-    row its per-item reads need."""
+    row its per-item reads need; or when the page given up is counted unconverted on any
+    turn, though the central copy serves it."""
     _only_the_page(world)
     world.blocks[PAGE] = [_para("Parent."), _child_page(CHILD)]
     world.pages[CHILD] = _page(CHILD, "2026-01-04T00:00:00.000Z", parent_of=_under(PAGE))
@@ -951,11 +952,14 @@ def test_a_covered_page_whose_blocks_keep_failing_is_given_up_and_keeps_its_chil
     detail = _detail(world)
     assert (detail["status"], detail["error"]) == ("ok", "")
     assert detail["child_pages"] == {CHILD: PAGE} and _uri(world, CHILD) in world.docs
+    assert (detail["unconverted"], detail["unconverted_reasons"]) == (0, {})
     # Given up on its revision, its blocks are not read again until it changes.
     world.requests.clear()
     _covered_run(world, cover)
     assert f"/blocks/{PAGE}/children" not in _paths(world)
-    assert f"/pages/{CHILD}" in _paths(world) and _detail(world)["status"] == "ok"
+    detail = _detail(world)
+    assert f"/pages/{CHILD}" in _paths(world) and detail["status"] == "ok"
+    assert (detail["unconverted"], detail["unconverted_reasons"]) == (0, {})
 
 
 def test_a_poll_turn_keeps_a_child_page_written_after_the_pass_read(

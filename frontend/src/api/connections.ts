@@ -14,8 +14,8 @@ export interface ConnectionEntry {
   scopes: string[];
   connect_url: string;
   /** The items the caller's connected sources of this provider left to a shared source of
-   *  the same workspace at their last passes; null or absent before any counted, when the
-   *  counts could not be read, and from an older server. */
+   *  the same workspace at their last complete passes; null or absent before any counted,
+   *  when the counts could not be read, and from an older server. */
   covered?: number | null;
 }
 

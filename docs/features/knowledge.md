@@ -3899,8 +3899,12 @@ already reads stores the source and answers a warning, a dry run's too:
 A registration in a namespace the caller does not read is counted in `hidden` and named
 "another registration (an org admin can see where)". `duplicate_reason` records why both
 are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
-an update, and `''` clears it. Inspect's `overlaps` counts the items the source and each
-other registration of its workspace both hold, as its last pass counted them. A chat
+an update, and `''` clears it. An upstream that does not name the credential's workspace
+checks no other registration: the add stores the source and `degraded` names
+`tenant_unread`. Inspect's `overlaps` counts the items the source and each other
+registration of its workspace both hold, as its last pass counted them. A count of copies
+read per item, such as those of a chat source that reads private channels for their
+members, goes only to a platform admin, as a mirrored source's other counts do. A chat
 source's add does not warn, since sources of one chat workspace each read the channels
 they name, but its overlaps are counted all the same.
 
