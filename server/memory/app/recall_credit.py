@@ -45,7 +45,12 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import scan_slots
+from server.core.ch import shared_context
 from server.core.diagnostics import public_diagnostics
+from server.core.errors import RateLimitedError
+from server.core.pg import PostgresUnavailableError
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.observability.consumer import (
     CLASS_ANONYMOUS,
@@ -203,6 +208,9 @@ def _ttl_seconds() -> float:
 _CLOSER_CACHE: TtlCache[tuple[str, str], bool] = TtlCache(
     _ttl_seconds, name="memory.consumer_closers", maxsize=10_000
 )
+# The cache's reads running, by (org, consumer): misses at once send one read of the org's
+# events, shielded from its starter and counted on the starter's scan slots.
+_CLOSER_READS: SingleFlight[tuple[str, str], bool] = SingleFlight()
 
 _CLOSER_SQL = (
     """
@@ -220,35 +228,50 @@ LIMIT 1
 
 async def consumer_closed_loop(org: str, consumer: str, *, ch: Any | None = None) -> bool:
     """Has `consumer` posted a closer in the org within the window? Cached per
-    (org, consumer); a read error answers False and caches nothing."""
+    (org, consumer), and misses of one key at the same time share one read
+    (`_CLOSER_READS`). A read error answers False to each of them and caches nothing; a
+    claim the org's scan slots refuse or Postgres does not answer logs nothing, as the
+    search's own claim meets it."""
     if not consumer:
         return False
     key = (org, consumer)
-    now = time.monotonic()
     hit = _CLOSER_CACHE.get(key)
     if hit is not None:
         return hit
-    from server.settings import settings
-
+    context = shared_context()
+    context.run(scan_slots.ACCOUNT.set, scan_slots.ACCOUNT.get())
     try:
-        if ch is None:
-            from server.core.ch import get_client
-
-            ch = get_client()
-        rows = await ch.query_all(
-            _CLOSER_SQL,
-            params={
-                "org": org,
-                "consumer": consumer,
-                "ops": list(CLOSER_OPERATIONS),
-                "days": int(settings.memory_reinforcement_closer_window_days),
-            },
-        )
+        return await _CLOSER_READS.run(key, lambda: _read_closer(key, ch), context=context)
+    except (RateLimitedError, PostgresUnavailableError):
+        return False
     except Exception as e:  # noqa: BLE001 — a credit is telemetry; never fail the read
         log.warning("recall-credit closer lookup failed (not credited): %s", e)
         return False
+
+
+async def _read_closer(key: tuple[str, str], ch: Any | None) -> bool:
+    from server.settings import settings
+
+    org, consumer = key
+    started = time.monotonic()
+    if ch is None:
+        from server.core.ch import get_client
+
+        ch = get_client()
+    rows = await ch.query_all(
+        _CLOSER_SQL,
+        params={
+            "org": org,
+            "consumer": consumer,
+            "ops": list(CLOSER_OPERATIONS),
+            "days": int(settings.memory_reinforcement_closer_window_days),
+        },
+    )
     closed = bool(rows)
-    _CLOSER_CACHE.put(key, closed, started=now)
+    noted = _CLOSER_CACHE.get(key)
+    if noted is not None:  # a closer noted while the read ran is newer than what it read
+        return noted
+    _CLOSER_CACHE.put(key, closed, started=started)
     return closed
 
 

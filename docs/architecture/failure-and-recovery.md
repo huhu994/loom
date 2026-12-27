@@ -1353,7 +1353,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   (`loom.search.pool_slots_held`), and
   [`LoomSearchScanPoolHeld`](../operations/alerts.md#loomsearchscanpoolheld) fires while 80%
   of the pool stays held; the cell's figures are in [cell
-  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots).
+  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots). A
+  memory search's recall-credit closer read counts on the claim of the search that starts
+  it; the searches of the same consumer in the org that miss the process's closer cache
+  meanwhile take that read's answer and send no closer read, and no claim for one, of their
+  own. Each of them is served `not_credited (no_closer)`, not 429 or 503, when its claim is
+  refused or unanswered (`recall_credit.consumer_closed_loop`).
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
   (default 1,000,000, the first ceiling the [scale
   measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,
