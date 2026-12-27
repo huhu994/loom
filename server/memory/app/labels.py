@@ -37,7 +37,8 @@ no person alone (`withheld`, with its writer identity's kept entry) or refuses i
 `kept_label_max_items`; its label carries the items as an interned item set, and its
 answer says which (`row_fields`, `per_item_applied`). A revision keeps the items of the
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
-live build reads and erases such rows (`per_item_ready`).
+live build reads and erases such rows (`per_item_ready`). A task or run line (`line_label`)
+and a conversation turn (`turn_label`) take that outcome alone, with no namespace entry.
 
 A derivation leg, a worker or step that writes rows built from stored rows for no request,
 labels them through `derive_label`, from what each source row passes on
@@ -1305,8 +1306,8 @@ async def _joined(
 
 async def _write_evidence(ctx: WriteContext) -> rules.ItemEvidence | None:
     """The per-item reads that attribute a write that computes no label of its own (a
-    line, a decision): its run's and its token run's (`item_evidence`); None with no
-    writer. 503 `derivation_pending` when the reads could not be read,
+    line, a turn, a decision): its run's and its token run's (`item_evidence`); None with
+    no writer. 503 `derivation_pending` when the reads could not be read,
     `rollout_incomplete` for a write its run labels that read a mirror before every live
     replica records item entries, and 422 `label_too_wide` (cause `reads`) for a level of
     item reads too large to read whole."""
@@ -1339,21 +1340,59 @@ async def _write_evidence(ctx: WriteContext) -> rules.ItemEvidence | None:
 
 async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
     """`line_label`'s outcome of the write itself, with no stored line."""
+    label = await _own_items(ctx, migration, for_person=for_person)
+    if label is None:
+        return NO_LINE
+    return Line(label.item_set_id, _line_holder(ctx, cast(Resolved, label.resolved)), label)
+
+
+async def _own_items(ctx: WriteContext, gate: int, *, for_person: bool = False) -> LabelSet | None:
+    """The label of a write settled by its own per-item reads alone (`resolve_outcome` over
+    `_write_evidence`), with no namespace entry: None when no item attributes it or with
+    auth off. An attributed write waits for every live build to run the migration `gate`,
+    past which it reads such a row (503 `rollout_incomplete`); a write a person must read
+    (`for_person`) refuses a withheld outcome, which only its writer identity reads (422
+    `per_item_label_over_limit`, cause `label_limit`). Raises as `_write_evidence` does,
+    and 422 `per_item_label_over_limit` past `kept_label_max_items`."""
     found = await _write_evidence(ctx)
     if found is None:
-        return NO_LINE
+        return None
     p = cast(Principal, ctx.principal)
     resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
     if resolved.outcome == "none":
-        return NO_LINE
+        return None
     if resolved.outcome != "refused":
-        await machines.require_fleet_cached(migration)
+        await machines.require_fleet_cached(gate)
     if for_person and resolved.outcome == "withheld":
         if not ctx.dry_run:
             metrics.count_write_derived_from_mirror("refused", p.kind)
         raise PerItemLabelOverLimitError(cause="label_limit")
-    label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
-    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+    return await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
+
+
+# --- Conversation turns -----------------------------------------------------------------------
+
+TURN_MARKED_TEXT: Final = (
+    "This request served a restricted item whose read is not recorded yet, so the readers "
+    "of this turn are unknown; nothing was stored. Retry."
+)
+
+
+async def turn_label(ctx: WriteContext) -> LabelSet | None:
+    """The label a conversation turn is stored with: its per-item outcome alone
+    (`_own_items`), since a turn takes no entry for the namespaces its writer read; None
+    for a turn no item attributes, which is stored in its thread's namespace. A kept turn
+    carries its person's kept entry and a withheld one its writer identity's; either, and
+    a labelled one, carries the items as an item set and is stored in its target's derived
+    shadow (`store_namespace`) once every live build holds turns there
+    (`label_scope.TURN_PER_ITEM_MIGRATION`). A request that served an item itself
+    (`request_work.mirror_marked`) and whose reads attribute nothing is refused 503
+    `derivation_pending`: the item's read is not recorded yet, and the turn would be
+    stored for every reader of the thread. Raises as `_own_items` does."""
+    label = await _own_items(ctx, label_scope.TURN_PER_ITEM_MIGRATION)
+    if label is None and ctx.principal is not None and request_work.mirror_marked():
+        raise DerivationPendingError(TURN_MARKED_TEXT)
+    return label
 
 
 def _left(ctx: WriteContext, stored: Line) -> Line:
