@@ -612,6 +612,7 @@ def test_the_journal_files() -> None:
         "493_publication_requests.sql",
         "494_citation_credits_reserved_names.sql",
         "495_vector_access_sets.sql",
+        "496_list_origin_gate.sql",
     ]
 
 
