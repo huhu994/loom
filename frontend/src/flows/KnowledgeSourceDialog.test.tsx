@@ -253,6 +253,26 @@ describe("AddSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  // Fails when an older server's add that dropped the reason for keeping both reads as
+  // stored, or names the field in words other than the dialog's own.
+  it("says the source was added without the reason for keeping both", async () => {
+    const warning = { code: "already_registered", message: "this upstream is already registered", registrations: [] };
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      warnings: [warning],
+      ...(dryRun ? {} : { ignored_args: ["duplicate_reason"] }),
+    }));
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.change(await screen.findByLabelText(DUPLICATE_REASON_LABEL), { target: { value: "a second path" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    const line = await screen.findByText("Added without the reason for keeping both.");
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(sentBody(1)).toMatchObject({ duplicate_reason: "a second path", dry_run: false });
+    expectAddedWithout(onAdded);
+  });
+
   // Fails when the check of a source with audio or video hides what transcribing it would
   // take, or shows a quota the window passes as anything but a warning.
   it("shows what transcribing the source's media would take on its check", async () => {

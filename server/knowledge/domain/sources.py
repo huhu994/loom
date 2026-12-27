@@ -536,9 +536,10 @@ class KnowledgeSource:
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
     group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
-    # `<kind>:<tenant id>`: the upstream tenant its credential reads, as the kind reports
-    # it (`source_covering.tenant_key`), '' while unknown; stored under TENANT_KEY in a
-    # native row's options only when known.
+    # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
+    # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
+    # TENANT_KEY in a native row's options only when known. A connected source keeps its
+    # tenant in its sync state instead (`source_covering.connected_tenant`).
     tenant_key: str = ""
     # Why an administrator keeps the source beside another registration of its tenant, at
     # most DUPLICATE_REASON_CHARS; '' none. Stored under DUPLICATE_REASON in a native
@@ -2035,8 +2036,8 @@ def recheck_after(options: Mapping[str, Any]) -> int:
 # The keys of a native source's stored options that hold its upstream tenant
 # (`KnowledgeSource.tenant_key`) and the reason it is kept beside another registration of
 # that tenant (`KnowledgeSource.duplicate_reason`), each written only when set. An older
-# build's rewrite of the row drops both: the tenant is asked again at the next pass, and a
-# dropped reason counts the source as a duplicate until it is recorded again.
+# build's rewrite of the row drops both: the tenant is asked again after the source's next
+# full listing, and a dropped reason is gone until it is recorded again.
 TENANT_KEY = "tenant_key"
 DUPLICATE_REASON = "duplicate_reason"
 DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, not a document

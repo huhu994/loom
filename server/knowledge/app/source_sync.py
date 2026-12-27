@@ -3016,22 +3016,14 @@ async def _retire_or_defer(
     return 0, await _defer_retired(src, {uri: hit[uri]}, decided, pass_id)
 
 
-async def _retire_moved(
-    src: KnowledgeSource,
-    uri: str,
-    run: Pass,
-    turn: TurnResult,
-    *,
-    mechanism: Mechanism = "lookup",
-) -> None:
+async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
     """Retire the address a written document's item moved away from, as its lookup decided
-    (`_retire_or_defer`), or the stored copy of an item that left the source's scope
-    (`mechanism`)."""
+    (`_retire_or_defer`)."""
     turn.addresses_touched.add(uri)
     retired, deferred = await _retire_or_defer(
         src,
         uri,
-        document_removals.decided_for(src, mechanism),
+        document_removals.decided_for(src, "lookup"),
         run.pass_id,
         await turn_holds(src, turn),
     )
@@ -3198,12 +3190,11 @@ async def sync_item(
     address `uri`; False when the turn must stop listing. In order: an item with no
     address of its kind's form (`https://`, or `slack://` for a slack turn) is
     unconverted; in a connected turn, one a central copy covers for the source's owner
-    (`source_covering.current`) is never fetched, and its stored copy is retired as one
-    that left the source's scope; one whose stored copy has this revision and address is
-    skipped (`unchanged_copy`); one a required regression suite holds at this revision,
-    and has not released, is counted and skipped, with no fetch (`hold_for_checks`); one
-    given up
-    on this revision is unconverted; a new one past the
+    (`source_covering.current`) is never fetched, and its stored copy is left to the
+    turn's retirement after its listing (`retire_left`); one whose stored copy has this
+    revision and address is skipped (`unchanged_copy`); one a required regression suite
+    holds at this revision, and has not released, is counted and skipped, with no fetch
+    (`hold_for_checks`); one given up on this revision is unconverted; a new one past the
     source's bound is held back (`_source_full`), unfetched; one at an
     address another writer holds, or the source's exclusion list names, is skipped (a
     list that cannot be read fails the turn and stops the listing); `before_fetch` (a
@@ -3233,9 +3224,11 @@ async def sync_item(
         return True
     if (cover := source_covering.current()) is not None and await cover.covers(uri):
         # Read through the central copy that covers it: never fetched or written here, and
-        # a copy stored before is retired as one that left the source's scope.
+        # a copy stored before is retired after the listing (`retire_left`), touched now so
+        # nothing else in the turn handles it.
         if prior is not None:
-            await _retire_moved(src, prior["source_uri"], run, turn, mechanism="scope_change")
+            cover.left.append(prior["source_uri"])
+            turn.addresses_touched.add(prior["source_uri"])
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         return True
@@ -4508,6 +4501,32 @@ async def retire_within(
     return retired, ""
 
 
+async def retire_left(
+    src: KnowledgeSource, uris: Sequence[str], run: Pass, turn: TurnResult, *, mechanism: Mechanism
+) -> None:
+    """Retire the source's stored copies at `uris`, of items that left what it stores, as
+    `mechanism` decided, a page at a time while the pass's bounds hold (`retire_within`).
+    A copy a legal hold keeps stays, and holds that cannot be read retire nothing: the
+    caller decides each such item again at its next turn."""
+    wanted = list(dict.fromkeys(uris))
+    held = await turn_holds(src, turn) if wanted else None
+    if held is None:
+        return
+    try:
+        kept = await legal_holds.held_documents(src.org, home(src)[0], wanted, held=held)
+    except HoldsUnreadable as e:
+        log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
+        return
+    retired, _ = await retire_within(
+        src,
+        [uri for uri in wanted if uri not in kept],
+        cause="store_retired",
+        decided=document_removals.decided_for(src, mechanism),
+        run=run,
+    )
+    turn.removed += retired
+
+
 async def retire(
     src: KnowledgeSource,
     uri: str,
@@ -5281,6 +5300,7 @@ __all__ = [
     "retire",
     "retire_absent",
     "retire_kept_out",
+    "retire_left",
     "room_for_new",
     "run_sync",
     "source_uri_of",

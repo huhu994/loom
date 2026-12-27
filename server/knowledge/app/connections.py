@@ -15,7 +15,7 @@ from server.knowledge.api.models_connections import (
     ConnectionListOutput,
 )
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import source_covering
+from server.knowledge.app import mirrors, source_covering
 from server.knowledge.domain.connected_accounts import EMAIL_PURPOSE, KINDS
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import connected_accounts as store
@@ -67,9 +67,10 @@ async def handle_connection_list(input: ConnectionListInput) -> ConnectionListOu
 async def _covered(org: str, subject: str) -> dict[str, int]:
     """{kind: the items `subject`'s active connected sources of the kind left to a central
     copy at their last turns} (`source_covering.COVERED_KEY`), each read from the source's
-    own sync state under its namespace's live mirror: three statements whatever the count.
-    A kind none of whose sources counted any is absent, and every kind when a read fails,
-    which is noted."""
+    own sync state under its namespace's live mirror, where its turns write it, as
+    inspect reads it (`mirrors.live_mirrors`): three statements whatever the count. A kind
+    none of whose sources counted any is absent, and every kind when a read fails, which
+    is noted."""
     try:
         with private_work(), sequential_reads():
             owned = [
@@ -79,7 +80,7 @@ async def _covered(org: str, subject: str) -> dict[str, int]:
             ]
             if not owned:
                 return {}
-            homes = await source_covering.live_homes(org, (s.namespace for s in owned))
+            homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in owned}))
             keys = {(homes[s.namespace], s.source_id): s for s in owned if s.namespace in homes}
             states = await source_store.read_states_of(org, {k: k[1] for k in keys})
     except Exception as e:  # noqa: BLE001 — the counts must not fail the caller's own list

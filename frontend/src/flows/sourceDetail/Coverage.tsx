@@ -360,7 +360,7 @@ export function Coverage({
             <ListTime time={detail.sync.last_full_at} />
           </MetaRow>
         )}
-        {detail.covered != null && <MetaRow label={COVERED_LABEL}>{coveredWords(detail.covered)}</MetaRow>}
+        {!!detail.covered && <MetaRow label={COVERED_LABEL}>{coveredWords(detail.covered)}</MetaRow>}
       </MetaList>
       <Derivation detail={detail} />
       {!hidden && <Overlaps detail={detail} />}

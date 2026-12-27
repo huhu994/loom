@@ -1,12 +1,13 @@
 """The overlap of a source with the other registrations of its upstream tenant
 (docs/architecture/document-sources.md, "Covered items and duplicate registrations").
 
-After a turn of a source whose kind reports a tenant that ended a full listing or changed
-its copies, the items it and each other central registration of the tenant both hold are
-counted, one statement per registration over the two sets of live copies by their item
-addresses, and kept in the source's sync state (`OVERLAPS_KEY`), where
-`knowledge.source.inspect` reads them. A source holding its own credential whose options
-hold no tenant yet learns it here, asked of the upstream once and written into its row
+After a turn of a source whose kind reports a tenant that ended a full and complete
+listing, the items it and each other central registration of the tenant both hold are
+counted, one statement per registration that reads the other's copies only at the
+source's own item addresses (`documents.shared_items`), and kept in the source's sync
+state (`OVERLAPS_KEY`), where `knowledge.source.inspect` reads them; any other turn
+leaves the counts the state holds. A source holding its own credential whose options hold
+no tenant yet learns it here, asked of the upstream once and written into its row
 (`source_covering.shared_tenant`); a connected source's turn keeps its own in the turn's
 state. The counts hold no person data; a read that fails leaves the counts the state
 holds.
@@ -17,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
 from server.core.ch import sequential_reads
@@ -33,6 +34,9 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import sources as source_store
 
+if TYPE_CHECKING:
+    from server.knowledge.app.source_sync import TurnResult
+
 log = logging.getLogger("loom.knowledge.overlap")
 
 # The sync-state key of the counts: {other registration's source id: items both hold}.
@@ -41,14 +45,13 @@ OVERLAPS_KEY = "overlaps"
 MAX_REGISTRATIONS = 20  # not a setting: bounds one turn's statements and its stored state
 
 
-async def after_turn(src: KnowledgeSource, turn: Any, *, deadline: float) -> None:
+async def after_turn(src: KnowledgeSource, turn: TurnResult, *, deadline: float) -> None:
     """Count `src`'s overlaps into `turn`'s kind state (`OVERLAPS_KEY`) after a turn that
-    ended a full listing or changed its copies; first learn and keep its tenant when its
-    options hold none. `turn` is the turn's `source_sync.TurnResult`, whose `mirror` names
-    a mirrored source's home. Never raises."""
+    ended a full and complete listing; first learn and keep its tenant when its options
+    hold none. The turn's `mirror` names a mirrored source's home. Never raises."""
     if not (src.credential_mode == "connected" or source_covering.central(src)):
         return
-    if not ((turn.full and turn.complete) or turn.changed or turn.removed):
+    if not (turn.full and turn.complete):
         return
     try:
         if src.credential_mode == "connected":

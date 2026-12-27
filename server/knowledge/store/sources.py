@@ -893,6 +893,31 @@ async def active_sources_of(
     return [_source(r) for r in rows]
 
 
+async def shared_sources_of(
+    org: str, kinds: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active sources of a kind in `kinds` (by `_source`'s merged kind) that hold
+    their own credential, by namespace and name: the registrations an upstream tenant may
+    hold (`source_covering.central`). One statement over the table key's `org` prefix."""
+    if not kinds:
+        return []
+    if pg.enabled():
+        found = await pg_sources.rows(
+            "org = $1 AND active AND credential_mode = 'shared' "
+            f"AND {MERGED_KIND} = ANY($2::text[])",
+            org,
+            list(kinds),
+        )
+    else:
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+            f"AND credential_mode = 'shared' AND {MERGED_KIND} IN {{kinds:Array(String)}} "
+            "ORDER BY namespace, name",
+            params={"org": org, "kinds": list(kinds)},
+        )
+    return [src for r in found if (src := _source(r)).kind in kinds]
+
+
 async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Removed sources whose documents an admin asked to retire."""
     if pg.enabled():

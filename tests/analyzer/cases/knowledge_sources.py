@@ -2,7 +2,9 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, the decision mining worker's
-reads and budget, and the count of the items two sources' copies share."""
+reads and budget, and the reads of an upstream tenant's registrations: the org's sources
+of a kind that hold their own credential, and the count of the items two sources' copies
+share."""
 
 from __future__ import annotations
 
@@ -309,6 +311,7 @@ async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
 
 
 async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await sources.shared_sources_of(ORG, ("notion", "linear"), ch=ch)
     # A mirrored source's copies, addressed past the item, against a namespace source's.
     await documents.shared_items(
         ORG,

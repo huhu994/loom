@@ -1449,9 +1449,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
-  /** Of a connected source, to its owner: the items its last pass did not store because a
-   *  shared source of the same upstream holds them and admits the owner, who reads them
-   *  there. Null or absent to anyone else, for any other source and from an older server. */
+  /** Of a connected page store or tracker source, to its owner: the items its last pass did
+   *  not store because a shared source of the same upstream holds them and admits the owner,
+   *  who reads them there. Null or absent before a pass counted them, to anyone else, for any
+   *  other source and from an older server; the Coverage section shows it above 0 only. */
   covered?: number | null;
   /** To a caller shown the source's details: the items it and each other registration of
    *  its upstream both hold, the most first. Null or absent before a pass counted them, to
@@ -5932,6 +5933,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
+  duplicate_reason: "the reason for keeping both",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

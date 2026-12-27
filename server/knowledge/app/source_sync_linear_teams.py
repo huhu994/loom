@@ -134,6 +134,7 @@ from server.knowledge.app import (
     legal_holds,
     mirror_readiness,
     native_write,
+    source_covering,
     source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
@@ -325,6 +326,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     t.key = key
     try:
         t.org_id = str(detail.get(ORG) or "") or await linear.organization_id(t.key)
+        # A connected turn's cover takes the organization as its tenant (`source_covering`).
+        source_covering.learned(t.org_id)
         listed = await linear.teams(t.key, kind.team_ids(src))
     except linear.LinearError as e:
         _failed(t, e)
@@ -379,6 +382,15 @@ async def _read_copies(t: _Turn) -> None:
         t.counts = Counter(c["source_container"] for c in t.copies)
     else:
         t.counts = await store.container_counts(t.src.org, *home(t.src))
+
+
+async def _page_read(t: _Turn, uris: Iterable[str]) -> None:
+    """Before a page of nodes at `uris` is handled: the copies an incremental turn has not
+    read (`_priors`), and in a connected turn which of them a central copy covers
+    (`source_covering.prefetch`), each in one read for the page."""
+    page = list(uris)
+    await _priors(t, page)
+    await source_covering.prefetch(page)
 
 
 async def _priors(t: _Turn, uris: Iterable[str]) -> None:
@@ -678,13 +690,13 @@ async def _commented(t: _Turn, comments: Nodes) -> str:
         nodes = await linear.issue_lookup(t.key, kind.ids_filter(sorted(hints)))
     except linear.LinearError as e:
         return "stop" if _failed(t, e) == "stop" else "waited"
-    await _priors(t, (t.uri("issue", str(n["id"])) for n in nodes))
+    await _page_read(t, (t.uri("issue", str(n["id"])) for n in nodes))
     return await _each(nodes, lambda n: _issue(t, n, hints.get(str(n["id"]), "")))
 
 
 async def _issues(t: _Turn, nodes: Nodes) -> str:
     """Handle a page of an issue stream: `ok`, `waited` or `stop`."""
-    await _priors(t, (t.uri("issue", str(n["id"])) for n in nodes))
+    await _page_read(t, (t.uri("issue", str(n["id"])) for n in nodes))
     return await _each(nodes, lambda n: _issue(t, n, ""))
 
 
@@ -966,7 +978,7 @@ async def _data_set(t: _Turn, data_set: str) -> str:
 
 async def _set_nodes(t: _Turn, data_set: str, nodes: Nodes) -> str:
     """Handle a page of a data set's stream: `ok`, `waited` or `stop`."""
-    await _priors(t, (_set_address(t, data_set, n) for n in nodes))
+    await _page_read(t, (_set_address(t, data_set, n) for n in nodes))
     return await _each(nodes, functools.partial(_set_node, t, data_set))
 
 
@@ -1311,6 +1323,11 @@ async def _fetch_again(t: _Turn, container: str, ids: list[str], *, refetch: boo
         if other
         else lambda n: _issue(t, n, "", refetch=refetch)
     )
+    address: Callable[[Mapping[str, Any]], str] = (
+        functools.partial(_set_address, t, container)
+        if other
+        else lambda n: t.uri("issue", str(n["id"]))
+    )
     waited = False
     for batch in itertools.batched(ids, linear.PAGE_SIZE):
         if _cut(t):
@@ -1325,6 +1342,8 @@ async def _fetch_again(t: _Turn, container: str, ids: list[str], *, refetch: boo
                 return "stop"
             waited = True
             continue
+        # A connected turn decides which a central copy covers, a page at a time.
+        await source_covering.prefetch(map(address, nodes))
         out = await _each(nodes, handle)
         if out == "stop":
             return out

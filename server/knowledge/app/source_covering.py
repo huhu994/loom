@@ -9,26 +9,31 @@ team), never the credential's subject, so two credentials of one tenant name one
 A source holding its own credential asks its upstream once and keeps the answer in its
 options (`shared_tenant`). A connected source keeps its tenant in its own sync state: a
 page store's is the workspace its owner's connection was granted in, read from the
-connection; a tracker's is the organization its team turn keeps, else asked of the
-upstream with the token its turn already holds (`prefetch`) once the org registers a
-central source of its kind, so covering never refreshes a connection. A kind that
+connection; a tracker's is the organization its team turn keeps or reads before its
+first item (`learned`), else asked of the upstream with the token its project turn
+already holds (`prefetch`) once the org registers a central source of its kind, so
+covering never refreshes a connection. A kind that
 reports no tenant has none, and nothing covers or warns for it.
 
 A connected source's turn binds a `Cover` (`cover_for`, `bound`). Before an item is
 fetched, `sync_item` asks it whether a central copy covers the item: a central source of
 the tenant, holding its own credential, holds a live copy at the item's address, and its
 permission check admits the source's owner as the pass reads it, with no request auth
-(the owner is not calling). A collection-wide copy admits an owner whose own grants give
-them at least viewer on its namespace (`sharing.person_role`); a per-item copy admits an
-owner whom its list names by a spelling the directory ties to them (`aliases.aliases_of`)
-while its source's listing is within the permission bound. A group, a domain or a link
-share admits no owner here, so such an item stays the owner's own. A read that fails
-covers nothing that pass: the owner keeps their copy. A covered item is not fetched, its
-stored copy is retired, and the turn counts it; the check runs again every pass, so an
-item the central copy retires or stops admitting the owner to is stored at the next one.
-A turn that knows its listing decides its addresses a page at a time (`prefetch`), in as
-few statements as a parameter carries for every central copy together; an address it did
-not name is decided alone.
+(the owner is not calling). Every reader of a copy reads its namespace, so the owner's
+own grants must give them at least viewer there (`sharing.person_role`). A
+collection-wide copy then admits the owner while a read of its namespace serves it: a
+native source set to withhold serves nothing while its deletion clock is past its bound
+or unknown (`copy_freshness.withheld`). A per-item copy admits an owner whom its list
+names by a spelling the directory ties to them (`aliases.aliases_of`) while its source's
+listing is within the permission bound. A group, a domain or a link share admits no owner
+here, so such an item stays the owner's own. A read that fails covers nothing that pass:
+the owner keeps their copy. A covered item is not fetched, the turn counts it, and its
+stored copy is retired after the listing, a page at a time within the pass bound
+(`Cover.left`); the check runs again every pass, so an item the central copy retires or
+stops admitting the owner to is stored at the next one. A turn decides the addresses of
+each listing page it holds before handling them (`prefetch`), in as few statements as a
+parameter carries for every central copy together; an address it did not name is decided
+alone.
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWarning,
     hidden_words,
 )
-from server.knowledge.app import source_access
+from server.knowledge.app import copy_freshness, source_access
 from server.knowledge.domain import access_list
 from server.knowledge.domain.connected_accounts import source_matches
 from server.knowledge.domain.document_access import fresh
@@ -165,20 +170,19 @@ def central(src: KnowledgeSource) -> bool:
 
 async def registrations_of(org: str, tenant: str) -> list[KnowledgeSource]:
     """The org's active central registrations of `tenant` (`central`), by namespace and
-    name: one statement over the org's source rows."""
+    name: one statement over the org's sources of the tenant's kind that hold their own
+    credential."""
     if not tenant:
         return []
-    found = await source_store.active_sources_of(org)
+    found = await source_store.shared_sources_of(org, (tenant.partition(":")[0],))
     return [s for s in found if s.tenant_key == tenant and central(s)]
 
 
-async def warning_for(
-    org: str, tenant: str, *, source_id: str = ""
-) -> KnowledgeSourceWarning | None:
-    """The `already_registered` warning of an add of `tenant`, None when no other active
+async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
+    """The `already_registered` warning of an add of `tenant`, None when no active
     registration holds it: each registration in a namespace the caller reads by its
     namespace and name, the others only counted."""
-    others = [s for s in await registrations_of(org, tenant) if s.source_id != source_id]
+    others = await registrations_of(org, tenant)
     if not others:
         return None
     readable = set(
@@ -212,7 +216,8 @@ class _Central:
 
 class Cover:
     """One connected turn's covering decisions: each copy address of the turn's source,
-    bound by its `mirror_uri`, covered or not, and how many items the turn skipped. Its
+    bound by its `mirror_uri`, covered or not, how many items the turn skipped, and the
+    stored copies of those items, which the turn retires after its listing (`left`). Its
     tenant's central copies are read once, at its first decision (`_load`); `tenant` is
     '' until known."""
 
@@ -221,9 +226,11 @@ class Cover:
         self.tenant = tenant
         self._centrals: list[_Central] | None = None
         self._spellings: frozenset[str] = frozenset()
+        self._held = copy_freshness.Withheld()
         self._suffix = mirror_uri_suffix(src.source_id)
         self._decided: dict[str, bool] = {}
         self.covered = 0
+        self.left: list[str] = []
 
     async def prefetch(self, uris: Iterable[str], *, credential: Credential = "") -> None:
         """Decide the undecided copy addresses of `uris`, a page at a time; `credential`,
@@ -248,42 +255,74 @@ class Cover:
 
     async def _load(self, credential: Credential) -> None:
         """Read once which central copies may cover for the owner, as the pass reads the
-        owner's standing now (`_centrals_for`). The upstream is asked for a tenant not yet
-        known only when the org registers a central source of the kind at all; none cover
-        for a tenant still unknown, and none when the tenant or the registrations do not
-        read."""
+        owner's standing now (`_standing`), each read a decision read. The upstream is
+        asked for a tenant not yet known only when the org registers a central source of
+        the kind at all; none cover for a tenant still unknown, and none when the tenant
+        or the registrations do not read."""
         if self._centrals is not None:
             return
         self._centrals = []
         kind = self.src.kind
+        # Decision reads: a wrong answer retires a person's only readable copy.
+        with sequential_reads(), private_work(), decision_reads():
+            try:
+                found = [
+                    s
+                    for s in await source_store.shared_sources_of(self.src.org, (kind,))
+                    if central(s)
+                ]
+                if found and not self.tenant and credential:
+                    self.tenant = key_of(kind, await tenant_id(kind, credential, self.src.config))
+                found = [s for s in found if self.tenant and s.tenant_key == self.tenant]
+            except Exception as e:  # noqa: BLE001 — an unread tenant covers nothing this pass
+                log.warning(
+                    "source %s: tenant unread, nothing covered: %s",
+                    log_value(self.src.source_id),
+                    type(e).__name__,
+                )
+                return
+            if found:
+                await self._standing(found)
+
+    async def _standing(self, found: list[KnowledgeSource]) -> None:
+        """Keep the central copies of `found` that may cover for the owner: each in a
+        namespace the owner's own grants read (`_owner_reads`), a per-item one while its
+        list is current (`_current_lists`), with the owner's spellings its list is matched
+        against, and what a read of the collection-wide ones' namespaces withholds now
+        (`copy_freshness.withheld`, which never raises). A standing check that fails drops
+        the copies it decides this pass."""
+        org, owner = self.src.org, self.src.owner_subject
+        readable = [r for r in found if await _owner_reads(self.src, r)]
+        wide = [r for r in readable if r.access == NAMESPACE_ACCESS]
+        self._centrals = [_Central(r, r.namespace, per_item=False) for r in wide]
+        if wide:
+            # A native source set to withhold, past its deletion bound or with its clock
+            # unknown, is served to nobody: its copies cover nothing.
+            namespaces = sorted({r.namespace for r in wide})
+            self._held = await copy_freshness.withheld(org, namespaces, copy_namespaces=())
+        per_item = [r for r in readable if r.access == MIRRORED_ACCESS]
+        if not per_item:
+            return
         try:
-            found = [
-                s
-                for s in await source_store.active_sources_of(self.src.org)
-                if s.kind == kind and central(s)
-            ]
-            if found and not self.tenant and credential:
-                self.tenant = key_of(kind, await tenant_id(kind, credential, self.src.config))
-            found = [s for s in found if self.tenant and s.tenant_key == self.tenant]
-        except Exception as e:  # noqa: BLE001 — an unread tenant covers nothing this pass
+            spelled = frozenset(aliases.lowered(await aliases.aliases_of(org, owner)))
+            self._centrals += await _current_lists(org, per_item)
+            self._spellings = spelled
+        except Exception as e:  # noqa: BLE001 — unread spellings or listings cover nothing this pass
             log.warning(
-                "source %s: tenant unread, nothing covered: %s",
+                "source %s: per-item standing unread, none covered: %s",
                 log_value(self.src.source_id),
                 type(e).__name__,
             )
-            return
-        if found:
-            self._centrals, self._spellings = await _centrals_for(self.src, found)
 
     async def _decide(self, uris: tuple[str, ...]) -> None:
         """Decide `uris` against every central copy `_load` kept, in as few statements as a
-        parameter carries; a read that fails decides them uncovered."""
+        parameter carries; a read that fails decides them uncovered. Two central sources of
+        one namespace share its addresses, so each address asks every candidate."""
         addresses = {uri: uri.removesuffix(self._suffix) for uri in uris}
-        wanted: dict[tuple[str, str], tuple[_Central, str]] = {
-            (c.home, stored_uri(c.src, address)): (c, address)
-            for c in self._centrals or ()
-            for address in addresses.values()
-        }
+        wanted: dict[tuple[str, str], list[tuple[_Central, str]]] = {}
+        for c in self._centrals or ():
+            for address in addresses.values():
+                wanted.setdefault((c.home, stored_uri(c.src, address)), []).append((c, address))
         rows: list[dict[str, Any]] = []
         heads: dict[tuple[str, str], access_store.ReadHead] = {}
         try:
@@ -304,23 +343,23 @@ class Cover:
         admitted: set[str] = set()
         for row in rows:
             pair = (str(row.get("namespace") or ""), str(row.get("source_uri") or ""))
-            if (hit := wanted.get(pair)) is None:
-                continue
             head = heads.get(pair)
             if row.get("superseded_at") is not None or (head and head.serving.deleted):
                 continue
-            if self._admits(hit[0], row):
-                admitted.add(hit[1])
+            admitted.update(a for c, a in wanted.get(pair, ()) if self._admits(c, row))
         self._decided.update({uri: address in admitted for uri, address in addresses.items()})
 
     def _admits(self, c: _Central, row: dict[str, Any]) -> bool:
-        """Whether `row`, a live copy at `c`'s home, is `c`'s and admits the owner: a
-        collection-wide one by the role `cover_for` checked, a per-item one by a spelling
-        of the owner's its list names."""
-        if copy_tag(c.src) not in (row.get("tags") or ()):
+        """Whether `row`, a live copy at `c`'s home, is `c`'s and admits the owner, whose
+        own grants read `c`'s namespace (`_standing`): a collection-wide one while a read
+        of its namespace serves it, a per-item one when its list names a spelling of the
+        owner's."""
+        tags = row.get("tags") or ()
+        if copy_tag(c.src) not in tags:
             return False
         if not c.per_item:
-            return True
+            uri = str(row.get("source_uri") or "")
+            return not self._held.hides_address(c.home, uri, tags=tags)
         access = access_list.named_only(access_list.from_json(str(row.get("access_json") or "")))
         return access_list.allows(access, subject=self.src.owner_subject, emails=self._spellings)
 
@@ -343,33 +382,10 @@ async def cover_for(src: KnowledgeSource, detail: dict[str, Any]) -> Cover | Non
     return Cover(src, tenant)
 
 
-async def _centrals_for(
-    src: KnowledgeSource, found: list[KnowledgeSource]
-) -> tuple[list[_Central], frozenset[str]]:
-    """The central copies of `found` that may cover for `src`'s owner, with the owner's
-    spellings a per-item list is matched against: a collection-wide one whose namespace the
-    owner's grants read, and a per-item one whose list is current. A standing check that
-    fails drops the copies it decides this pass."""
-    centrals = [c for r in found if r.access == NAMESPACE_ACCESS for c in await _by_role(src, r)]
-    per_item = [r for r in found if r.access == MIRRORED_ACCESS]
-    if not per_item:
-        return centrals, frozenset()
-    try:
-        spelled = aliases.lowered(await aliases.aliases_of(src.org, src.owner_subject))
-        return centrals + await _current_lists(src.org, per_item), frozenset(spelled)
-    except Exception as e:  # noqa: BLE001 — unread spellings or listings cover nothing this pass
-        log.warning(
-            "source %s: per-item standing unread, none covered: %s",
-            log_value(src.source_id),
-            type(e).__name__,
-        )
-        return centrals, frozenset()
-
-
-async def _by_role(src: KnowledgeSource, central_src: KnowledgeSource) -> list[_Central]:
-    """`central_src`, a collection-wide copy, as a central `src`'s owner may be covered
-    by: one whose namespace the owner's own grants let them read; none when the grants
-    do not read."""
+async def _owner_reads(src: KnowledgeSource, central_src: KnowledgeSource) -> bool:
+    """Whether the owner of `src`, a connected source, reads the namespace of
+    `central_src` by their own grants, at least as a viewer, as any reader of its copies
+    must (`sharing.person_role`); False when the grants do not read."""
     try:
         role = await sharing.person_role(src.org, src.owner_subject, central_src.namespace)
     except Exception as e:  # noqa: BLE001 — a role that does not read covers nothing this pass
@@ -379,16 +395,14 @@ async def _by_role(src: KnowledgeSource, central_src: KnowledgeSource) -> list[_
             log_value(central_src.source_id),
             type(e).__name__,
         )
-        return []
-    if role is None or role < Role.VIEWER:
-        return []
-    return [_Central(central_src, central_src.namespace, per_item=False)]
+        return False
+    return role is not None and role >= Role.VIEWER
 
 
 async def live_homes(org: str, namespaces: Iterable[str]) -> dict[str, str]:
-    """{namespace: its live mirror} of each of `namespaces` that has exactly one, where a
-    mirrored source's turns write its copies and its own sync state; one statement, none
-    for no namespace. Called inside the caller's read scope."""
+    """{namespace: its live mirror} of each of `namespaces` that has exactly one, the one
+    a per-item copy is read in; one statement, none for no namespace. Called inside the
+    caller's read scope."""
     names = sorted(set(namespaces))
     if not names:
         return {}
@@ -400,11 +414,11 @@ async def live_homes(org: str, namespaces: Iterable[str]) -> dict[str, str]:
 
 async def _current_lists(org: str, per_item: list[KnowledgeSource]) -> list[_Central]:
     """The per-item sources of `per_item` whose lists are current: each in its namespace's
-    one live mirror, whose last listing started within the permission bound."""
-    with sequential_reads(), decision_reads():
-        homes = await live_homes(org, (r.namespace for r in per_item))
-        pairs = {(homes[r.namespace], r.source_id): r for r in per_item if r.namespace in homes}
-        rows = await access_store.listings(org, list(pairs))
+    one live mirror, whose last listing started within the permission bound. Called inside
+    the cover's decision reads."""
+    homes = await live_homes(org, (r.namespace for r in per_item))
+    pairs = {(homes[r.namespace], r.source_id): r for r in per_item if r.namespace in homes}
+    rows = await access_store.listings(org, list(pairs))
     bound = int(settings.knowledge_source_acl_stale_seconds)
     at = source_access.now()
     current = {
@@ -436,3 +450,11 @@ async def prefetch(uris: Iterable[str], *, credential: Credential = "") -> None:
     known; nothing outside a connected turn."""
     if (cover := current()) is not None:
         await cover.prefetch(uris, credential=credential)
+
+
+def learned(tenant: str) -> None:
+    """Take `tenant`, the tenant id the running turn read from its upstream before its
+    first item, as its cover's tenant while none is known; nothing outside a connected
+    turn."""
+    if (cover := current()) is not None and not cover.tenant:
+        cover.tenant = key_of(cover.src.kind, tenant)

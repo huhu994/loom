@@ -71,8 +71,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     of teams, whose full listing vouches for no list, writes its own. The native turn
     starts from no stamp: it lists every item, so the one under the mirror is not read.
     A person's source stores no item a central copy of the same upstream covers for its
-    owner (`source_covering`), and records how many it skipped and its tenant once known
-    (`source_covering.COVERED_KEY`, `TENANT_STATE`)."""
+    owner (`source_covering`): it records how many it skipped and its tenant once known
+    (`source_covering.COVERED_KEY`, `TENANT_STATE`), and retires the copies it stored of
+    them last, within the pass bound."""
     async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
         started = datetime.now(UTC)
         # A personal mirror always lists all items. Linear refreshes project and team
@@ -102,4 +103,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
                 await mirror_store.record_listing(
                     src.org, src.mirror, src.source_id, src.name, started
                 )
+        if cover is not None:
+            # After the listing row, which a retirement's publication would hold back: the
+            # copies of the items left to a central copy.
+            await sync.retire_left(src, cover.left, run, result, mechanism="scope_change")
     return result

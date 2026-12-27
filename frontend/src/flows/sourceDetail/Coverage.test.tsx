@@ -504,4 +504,11 @@ describe("Coverage: covered items and other registrations", () => {
     expect(screen.queryByRole("heading", { name: /Also registered/ })).toBeNull();
     expect(screen.queryByText(COVERED_LABEL)).toBeNull();
   });
+
+  // Fails when a connected source that left nothing to a shared source still shows a
+  // Covered row, as one of an org with no shared source would on every card.
+  it("shows no Covered row for a count of 0", () => {
+    show({ ...DETAIL, credential_mode: "connected", covered: 0 }, READER);
+    expect(screen.queryByText(COVERED_LABEL)).toBeNull();
+  });
 });

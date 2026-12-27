@@ -2794,23 +2794,23 @@ async def _fill_overlaps(
     details: bool,
 ) -> None:
     """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
-    its details: the items a connected source's last turn left to a central copy, and the
-    items each other registration of its upstream also holds, from the sync state its
-    turns write them to: a mirrored source's own row under its namespace's mirror, else
-    the namespace row's `detail`. A state that does not read leaves them out and is
-    noted."""
+    its details: the items a connected source of a kind that covers left to a central copy
+    at its last turn, None before a turn counted them, and the items each other
+    registration of its upstream also holds, from the sync state its turns write them to:
+    a mirrored source's own row under its namespace's mirror, else the namespace row's
+    `detail`. A state that does not read leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason
-    connected = src.credential_mode == "connected"
-    if not (connected or source_covering.central(src)):
+    covering = src.credential_mode == "connected" and src.kind in source_covering.TENANT_KINDS
+    if not (covering or source_covering.central(src)):
         return
     try:
         if src.access == domain.MIRRORED_ACCESS:
             detail = await _mirror_detail(src)
-        if connected:
+        if covering:
             covered = detail.get(source_covering.COVERED_KEY)
-            output.covered = covered if type(covered) is int else 0
+            output.covered = covered if type(covered) is int else None
         output.overlaps = await overlap.shown(src, detail)
     except Exception as e:  # noqa: BLE001 — the overlap counts must not fail the source's inspect
         degradations.partial("knowledge.source.inspect", "overlaps_unread", e)

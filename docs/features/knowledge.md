@@ -3866,16 +3866,19 @@ not read it.
 ### Items a shared source already gives you
 
 A connected page store or tracker source does not store an item that an active shared
-source of the same workspace holds and lets its owner read: a source added with a shared
-credential whose copies every reader of its namespace reads, when the owner's own grants
-give them at least viewer there, or one whose copies are read per item, when the copy's
-access list names the owner by one of their verified emails and its last listing is
-current. A share to a group, a domain or anyone with the link does not count, so such an
-item stays in the owner's source. The owner reads a covered item through the shared
-source; its copy in the connected source is retired, and stored again at the next pass
-once the shared source stops holding it or stops admitting the owner.
-`knowledge.source.inspect` answers the count to the owner as `covered`, which the
-source's Coverage section and Settings → Connected accounts show as Covered.
+source of the same workspace holds and lets its owner read. The owner's own grants must
+give them at least viewer on the shared source's namespace, as for any reader of its
+copies. Then a source added with a shared credential whose copies every reader of its
+namespace reads covers the item while reads serve its copies, which a source set to
+withhold stops while its deletion clock is past its bound or unknown; one whose copies
+are read per item covers it when the copy's access list names the owner by one of their
+verified emails and its last listing is current. A share to a group, a domain or anyone
+with the link does not count, so such an item stays in the owner's source. The owner
+reads a covered item through the shared source; its copy in the connected source is
+retired, and stored again at the next pass once the shared source stops holding it or
+stops admitting the owner. `knowledge.source.inspect` answers the count to the owner as
+`covered` once a pass counted it, which the source's Coverage section and Settings →
+Connected accounts show as Covered when it is above 0.
 
 Adding a shared source of a workspace another active shared source already reads stores
 the source and answers a warning, a dry run's too:
@@ -4576,7 +4579,9 @@ was decided: `listing` for an item a complete listing lacked and a lookup found 
 with the listing's item count and digest (the sha256 over its distinct item ids, sorted,
 each followed by a newline); `lookup` for an item its own lookup found gone or at another
 address; `feed` for a copy a source worker reported gone; `scope_change` for an item that
-left what the source reads (a channel dropped, a selection replaced); `privacy_exclusion`
+left what the source reads (a channel dropped, a selection replaced) or, in a connected
+source, an item left to a shared source that gives its owner the same item;
+`privacy_exclusion`
 for a document put on the exclusion list; `source_removed` for a source removed with its
 documents; and `revocation` for a copy whose access was revoked or lapsed. A source a
 worker reads under a reader profile also records the profile's digest, a paused or

@@ -37,15 +37,15 @@ class _World:
         self.counted: list[tuple[documents.CopySet, documents.CopySet]] = []
         self.inserted: list[KnowledgeSource] = []
         self.fail = False
-        monkeypatch.setattr(source_store, "active_sources_of", self._active)
+        monkeypatch.setattr(source_store, "shared_sources_of", self._registry)
         monkeypatch.setattr(mirrors_repo, "mirrors_of", self._mirrors)
         monkeypatch.setattr(documents, "shared_items", self._shared)
         monkeypatch.setattr(source_store, "latest_source", self._latest)
         monkeypatch.setattr(source_store, "insert_source", self._insert)
         monkeypatch.setattr(source_ops, "sources_lease", self._lease)
 
-    async def _active(self, org: str, **_kw: Any) -> list[KnowledgeSource]:
-        return list(self.sources)
+    async def _registry(self, org: str, kinds: Any, **_kw: Any) -> list[KnowledgeSource]:
+        return [s for s in self.sources if s.kind in kinds]
 
     async def _mirrors(self, org: str, namespaces: list[str], **_kw: Any) -> dict[str, str]:
         return {MIRROR: "support"} if "support" in namespaces else {}
@@ -87,21 +87,27 @@ async def test_a_full_turn_counts_each_other_registration_in_one_read(world: _Wo
     ]
 
 
-async def test_a_quiet_incremental_turn_counts_nothing(world: _World) -> None:
-    turn = _turn(full=False)
+@pytest.mark.parametrize(
+    "turn",
+    [_turn(full=False), _turn(full=False, changed=3, removed=1), _turn(full=True, complete=False)],
+    ids=["quiet", "changing", "cut"],
+)
+async def test_a_turn_that_ends_no_full_listing_counts_nothing(
+    world: _World, turn: TurnResult
+) -> None:
     await overlap.after_turn(WIKI, turn, deadline=0.0)
     assert overlap.OVERLAPS_KEY not in turn.kind_state and world.counted == []
 
 
 async def test_a_failed_count_keeps_the_stored_counts(world: _World) -> None:
     world.fail = True
-    turn = _turn(changed=2)
+    turn = _turn(full=True)
     await overlap.after_turn(WIKI, turn, deadline=0.0)
     assert overlap.OVERLAPS_KEY not in turn.kind_state
 
 
 async def test_a_mirrored_source_counts_from_its_mirror(world: _World) -> None:
-    turn = _turn(removed=1, mirror=MIRROR)
+    turn = _turn(full=True, mirror=MIRROR)
     await overlap.after_turn(TEAMS, turn, deadline=0.0)
     mine = documents.CopySet(MIRROR, "source-id:sid-teams", "#sid-teams")
     assert [a for a, _ in world.counted] == [mine, mine]

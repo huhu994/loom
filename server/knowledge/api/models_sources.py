@@ -4850,9 +4850,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
-    # Of a connected source, to its owner whose standing holds: the items its last pass
-    # did not store because a central copy of the same upstream holds them and admits the
-    # owner, who reads them there. None to anyone else and for any other source.
+    # Of a connected page store or tracker source, to its owner whose standing holds: the
+    # items its last pass did not store because a central copy of the same upstream holds
+    # them and admits the owner, who reads them there. None before a pass counted them, to
+    # anyone else and for any other source.
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a

@@ -1,18 +1,33 @@
 """A person's connected source leaves to a central copy of the same upstream tenant the
 items that copy admits its owner to, and an add of a registered tenant warns
-(`server.knowledge.app.source_covering`)."""
+(`server.knowledge.app.source_covering`).
+
+A defect these fail on: a copy covering an owner who does not read its namespace, or one
+a read withholds; a failed read that covers; a second central source of one namespace
+that hides the first's copies; a team turn's page decided an issue at a time; and a
+covered copy retired outside the pass bound or past a legal hold."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.auth import aliases, authz, sharing
-from server.knowledge.app import source_access, source_covering
-from server.knowledge.domain import access_list
+from server.code.app.index.pass_budget import PassBudget
+from server.knowledge.app import (
+    catalog_stats,
+    copy_freshness,
+    source_access,
+    source_covering,
+    source_sync,
+    source_sync_linear_teams,
+)
+from server.knowledge.domain import access_list, modes
 from server.knowledge.domain.connected_accounts import ConnectedAccount
 from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
@@ -49,6 +64,8 @@ WIDE = KnowledgeSource(ORG, "eng", "wiki", "linear", WIDE_SID, tenant_key=TENANT
 PER_ITEM = KnowledgeSource(
     ORG, "support", "tickets", "linear", ITEM_SID, access=MIRRORED_ACCESS, tenant_key=TENANT
 )
+# The person's source as its turn runs it, in its namespace's mirror.
+HOMED = dataclasses.replace(PERSON, mirror=MIRROR)
 # A person's connected page store, whose tenant its connection names.
 PAGES = dataclasses.replace(PERSON, name="ada-pages", kind="notion")
 
@@ -81,11 +98,13 @@ class _World:
         self.sources: list[KnowledgeSource] = [PERSON, WIDE]
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.role: Role | None = Role.VIEWER
+        # Namespaces where the owner's role differs from `role`.
+        self.roles: dict[str, Role | None] = {}
         self.spellings = [OWNER, "Ada.L@Example.com"]
         self.listed_at: datetime | None = NOW - timedelta(seconds=60)
         self.reads: list[list[tuple[str, str]]] = []
         self.fail: set[str] = set()
-        monkeypatch.setattr(source_store, "active_sources_of", self._active)
+        monkeypatch.setattr(source_store, "shared_sources_of", self._shared)
         monkeypatch.setattr(source_access, "evidence_rows", self._evidence)
         monkeypatch.setattr(source_access, "now", lambda: NOW)
         monkeypatch.setattr(sharing, "person_role", self._role)
@@ -93,9 +112,9 @@ class _World:
         monkeypatch.setattr(mirrors_repo, "mirrors_of", self._mirrors)
         monkeypatch.setattr(access_store, "listings", self._listings)
 
-    async def _active(self, org: str, **_kw: Any) -> list[KnowledgeSource]:
+    async def _shared(self, org: str, kinds: Any, **_kw: Any) -> list[KnowledgeSource]:
         assert org == ORG
-        return list(self.sources)
+        return [s for s in self.sources if s.kind in kinds and s.credential_mode == "shared"]
 
     async def _evidence(
         self, org: str, pairs: list[tuple[str, str]]
@@ -109,7 +128,7 @@ class _World:
         if "role" in self.fail:
             raise RuntimeError("grants down")
         assert (org, person) == (ORG, OWNER)
-        return self.role
+        return self.roles.get(namespace, self.role)
 
     async def _aliases(self, org: str, subject: str) -> list[str]:
         if "aliases" in self.fail:
@@ -207,6 +226,17 @@ async def test_a_per_item_copy_covers_only_an_owner_its_list_names(
     world.item_copy("https://linear.app/acme/issue/a", access)
     cover = await _cover()
     assert await cover.covers(_uri("https://linear.app/acme/issue/a")) is covered
+
+
+async def test_a_per_item_copy_covers_no_owner_who_does_not_read_its_namespace(
+    world: _World,
+) -> None:
+    world.sources = [PERSON, PER_ITEM]
+    world.roles["support"] = None  # named on the item's list, but no grant on the namespace
+    world.item_copy("https://linear.app/acme/issue/a", _listed(emails=(OWNER,)))
+    cover = await _cover()
+    assert not await cover.covers(_uri("https://linear.app/acme/issue/a"))
+    assert world.reads == []  # no central copy left to read
 
 
 async def test_a_per_item_copy_past_the_permission_bound_covers_nothing(
@@ -374,41 +404,163 @@ async def test_the_warning_names_only_registrations_the_caller_reads(
 class _Covers:
     """A cover that covers every address it is asked about."""
 
-    covered = 0
+    def __init__(self) -> None:
+        self.covered = 0
+        self.left: list[str] = []
 
     async def covers(self, uri: str) -> bool:
         self.covered += 1
         return True
 
 
+def _pass(left: int = 5) -> source_sync.Pass:
+    start = time.monotonic()
+    return source_sync.Pass(budget=PassBudget(start, start + 60.0), left=left)
+
+
 @pytest.mark.parametrize("stored", [True, False])
-async def test_a_covered_item_is_never_fetched_and_its_stored_copy_is_retired(
+async def test_a_covered_item_is_never_fetched_and_its_stored_copy_is_left_to_retire(
     monkeypatch: pytest.MonkeyPatch, stored: bool
 ) -> None:
-    import time
-
-    from server.code.app.index.pass_budget import PassBudget
-    from server.knowledge.app import source_sync
-
-    retired: list[tuple[str, str]] = []
-
-    async def retire(
-        src: KnowledgeSource, uri: str, run: Any, turn: Any, *, mechanism: str = "lookup"
-    ) -> None:
-        retired.append((uri, mechanism))
+    async def retire_page(*_a: Any, **_kw: Any) -> set[str]:
+        raise AssertionError("a covered copy is retired after the listing, not per item")
 
     async def fetch() -> str:
         raise AssertionError("a covered item is not fetched")
 
-    monkeypatch.setattr(source_sync, "_retire_moved", retire)
+    monkeypatch.setattr(source_sync, "retire_page", retire_page)
     uri = _uri("https://linear.app/acme/issue/a")
     f = {"id": "page-a", "modifiedTime": "2026-11-30T00:00:00.000Z"}
     prior = {"source_uri": uri, "source_revision": "2026-11-01T00:00:00.000Z"} if stored else None
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=5)
-    turn = source_sync.TurnResult()
-    cover = _Covers()
+    run, turn, cover = _pass(), source_sync.TurnResult(), _Covers()
     with source_covering.bound(cover):  # type: ignore[arg-type]
         assert await source_sync.sync_item(PERSON, f, uri, prior, run, turn, fetch)
-    assert retired == ([(uri, "scope_change")] if stored else [])
+    assert cover.left == ([uri] if stored else [])
+    assert turn.addresses_touched == ({uri} if stored else set())
     assert cover.covered == 1 and run.left == 5 and turn.unchanged == 0
+
+
+class _Retiring:
+    """The holds and the page retirements `retire_left` reaches, faked."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.pages: list[tuple[list[str], str, str]] = []
+        self.held: dict[str, tuple[int, ...]] = {}
+        self.holds_unread = False
+        monkeypatch.setattr(source_sync, "turn_holds", self._holds)
+        monkeypatch.setattr(source_sync.legal_holds, "held_documents", self._held)
+        monkeypatch.setattr(source_sync, "retire_page", self._retire)
+
+    async def _holds(self, src: KnowledgeSource, turn: Any) -> object | None:
+        return None if self.holds_unread else object()
+
+    async def _held(self, org: str, ns: str, uris: Any, **_kw: Any) -> dict[str, Any]:
+        return {u: self.held[u] for u in uris if u in self.held}
+
+    async def _retire(
+        self, src: KnowledgeSource, page: Any, *, cause: str, decided: Any, pass_id: str
+    ) -> set[str]:
+        self.pages.append((list(page), cause, decided.mechanism))
+        return set(page)
+
+
+async def test_the_covered_copies_are_retired_within_the_pass_bound_and_past_no_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _Retiring(monkeypatch)
+    uris = [_uri(f"https://linear.app/acme/issue/{n}") for n in "abcd"]
+    fake.held[uris[1]] = (7,)
+    run, turn = _pass(left=2), source_sync.TurnResult()
+    await source_sync.retire_left(HOMED, [*uris, uris[0]], run, turn, mechanism="scope_change")
+    # The held copy stays; the pass bound leaves the last for the next pass.
+    assert fake.pages == [([uris[0], uris[2]], "store_retired", "scope_change")]
+    assert turn.removed == 2 and run.left == 0
+
+
+async def test_unread_holds_retire_no_covered_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _Retiring(monkeypatch)
+    fake.holds_unread = True
+    turn = source_sync.TurnResult()
+    uri = _uri("https://linear.app/acme/issue/a")
+    await source_sync.retire_left(HOMED, [uri], _pass(), turn, mechanism="scope_change")
+    assert fake.pages == [] and turn.removed == 0
+
+
+def _clocks(age_s: float, bound_s: int = 7_200) -> tuple[datetime, str]:
+    """A clocks row written at NOW whose deletion time is `age_s` old."""
+    other = modes.Clock(None, 3_600, "not_applicable")
+    deletion = modes.Clock(NOW - timedelta(seconds=age_s), bound_s, "current")
+    body = catalog_stats.clocks_body(
+        modes.Clocks(other, other, other, deletion), incident_at=None, items=None, counts=None
+    )
+    return NOW, json.dumps(body)
+
+
+@pytest.mark.withhold_cards
+@pytest.mark.parametrize(
+    ("clock", "covered"),
+    [(_clocks(age_s=60), True), (_clocks(age_s=7_300), False), (None, False)],
+    ids=["within_its_bound", "past_its_bound", "unknown"],
+)
+async def test_a_central_source_set_to_withhold_covers_only_while_reads_serve_it(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: tuple[datetime, str] | None,
+    covered: bool,
+) -> None:
+    async def cards(org: str, namespaces: Any, **_kw: Any) -> list[tuple[str, str, str]]:
+        return [("eng", WIDE.name, WIDE_SID)] if "eng" in namespaces else []
+
+    async def sources_in(org: str, namespaces: Any, **_kw: Any) -> list[KnowledgeSource]:
+        return [WIDE]
+
+    async def clocks_of(org: str, namespaces: Any, ids: Any, **_kw: Any) -> dict[Any, Any]:
+        return {} if clock is None else {("eng", WIDE_SID): clock}
+
+    monkeypatch.setattr(copy_freshness.catalog_store, "withholding_cards", cards)
+    monkeypatch.setattr(copy_freshness.store, "coverage_sources_in", sources_in)
+    monkeypatch.setattr(copy_freshness.catalog_store, "newest_clocks_of", clocks_of)
+    monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW)
+    world.wide_copy("https://linear.app/acme/issue/a")
+    cover = await _cover()
+    assert await cover.covers(_uri("https://linear.app/acme/issue/a")) is covered
+
+
+@pytest.mark.parametrize("order", ["held_first", "held_last"])
+async def test_two_central_sources_of_one_namespace_each_cover_their_own_copies(
+    world: _World, order: str
+) -> None:
+    handbook = dataclasses.replace(WIDE, name="handbook", source_id="sid-handbook")
+    world.sources = [PERSON, WIDE, handbook] if order == "held_first" else [PERSON, handbook, WIDE]
+    world.wide_copy("https://linear.app/acme/issue/a")  # tagged source:wiki
+    world.rows[("eng", "https://linear.app/acme/issue/b")] = _row(
+        "eng", "https://linear.app/acme/issue/b", "source:handbook"
+    )
+    cover = await _cover()
+    await cover.prefetch(_uri(f"https://linear.app/acme/issue/{n}") for n in "ab")
+    assert await cover.covers(_uri("https://linear.app/acme/issue/a"))
+    assert await cover.covers(_uri("https://linear.app/acme/issue/b"))
+    assert len(world.reads) == 1
+
+
+async def test_a_team_turn_decides_a_page_of_issues_in_one_read(world: _World) -> None:
+    team = "team-1"
+    t = source_sync_linear_teams._Turn(
+        PERSON,
+        _pass(),
+        source_sync.TurnResult(),
+        org_id="org-1",
+        every=True,
+        reading=frozenset({team}),
+    )
+    ids = [f"issue-{n}" for n in range(3)]
+    nodes = [{"id": i, "team": {"id": team}, "updatedAt": "2026-11-30T00:00:00.000Z"} for i in ids]
+    for i in ids:
+        world.wide_copy(t.uri("issue", i).removesuffix(f"#{PERSON_SID}"))
+    cover = await source_covering.cover_for(PERSON, {})
+    assert cover is not None and cover.tenant == ""
+    with source_covering.bound(cover):
+        source_covering.learned("org-1")  # as the turn does once it read the organization
+        assert await source_sync_linear_teams._issues(t, nodes) == "ok"
+    assert cover.tenant == TENANT and cover.covered == 3
+    assert len(world.reads) == 1  # the page, decided together before its first issue

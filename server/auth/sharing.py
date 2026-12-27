@@ -285,7 +285,12 @@ async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
 
 def owns_personal(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """True when `namespace` is the personal collection of the end user `auth` runs as."""
-    return bool(principal_id(auth.subject, USER)) and namespace == personal_name(org, auth.subject)
+    return owns_personal_subject(org, auth.subject, namespace)
+
+
+def owns_personal_subject(org: str, subject: str, namespace: str) -> bool:
+    """True when `namespace` is the personal collection of the end user `subject`."""
+    return bool(principal_id(subject, USER)) and namespace == personal_name(org, subject)
 
 
 def _best(
@@ -396,8 +401,7 @@ async def person_role(org: str, person: str, namespace: str) -> Role | None:
     directory's included (`aliases.aliases_of`), so a pass never takes a read that failed
     for a person who holds nothing."""
     if is_personal(namespace):
-        owns = bool(principal_id(person, USER)) and namespace == personal_name(org, person)
-        return Role.ADMIN if owns else None
+        return Role.ADMIN if owns_personal_subject(org, person, namespace) else None
     if is_collection(namespace):
         return await granted_role(org, person, namespace)
     from server.auth import aliases, authz  # authz imports this module

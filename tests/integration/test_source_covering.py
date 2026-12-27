@@ -3,8 +3,9 @@ that copy admits the owner to, decided against a real ClickHouse with no request
 bound, as the sync worker runs it: of 1,200 listed pages, the 1,000 a collection-wide
 central source holds are covered while the owner's own grant reads its namespace, and
 none once that grant is revoked. A per-item central copy covers a page its list names
-the owner on, and none its list shares with a group or a domain. The registry rows, the
-copies, the listing and the grants are written straight into the server's ClickHouse."""
+the owner on once the owner's grant reads its namespace, and none its list shares with a
+group or a domain. The registry rows, the copies, the listing and the grants are written
+straight into the server's ClickHouse."""
 
 from __future__ import annotations
 
@@ -130,7 +131,7 @@ async def test_a_pass_covers_what_a_central_copy_the_owner_reads_holds_and_none_
         assert not [uri for uri in uris if await cover.covers(uri)]
 
 
-async def test_a_per_item_copy_covers_only_a_page_its_list_names_the_owner_on() -> None:
+async def test_a_per_item_copy_covers_only_a_page_its_list_names_an_owner_who_reads_it() -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import dataclasses
 
@@ -172,9 +173,16 @@ async def test_a_per_item_copy_covers_only_a_page_its_list_names_the_owner_on() 
             for name, access in lists.items()
         ]
         await ch.insert("loom.documents", rows)
-        cover = await source_covering.cover_for(person, {"tenant_key": tenant})
-        assert cover is not None
-        decided = {
-            name: await cover.covers(mirror_uri(base + name, person.source_id)) for name in lists
-        }
-        assert decided == {"named": True, "group": False, "domain": False}
+
+        async def decided() -> dict[str, bool]:
+            cover = await source_covering.cover_for(person, {"tenant_key": tenant})
+            assert cover is not None
+            return {
+                name: await cover.covers(mirror_uri(base + name, person.source_id))
+                for name in lists
+            }
+
+        # Named on the list, but no grant reads the namespace: a reader of none of its copies.
+        assert await decided() == {"named": False, "group": False, "domain": False}
+        await _grant(org, central.namespace, revoked=False)
+        assert await decided() == {"named": True, "group": False, "domain": False}

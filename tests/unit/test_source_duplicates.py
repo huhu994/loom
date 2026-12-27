@@ -172,6 +172,34 @@ async def test_inspect_answers_the_reason_overlaps_and_covered_items(
     assert (hidden.covered, hidden.overlaps, hidden.duplicate_reason) == (None, None, "")
 
 
+@pytest.mark.parametrize(
+    ("kind", "detail"),
+    [("notion", {}), ("gdrive", {source_covering.COVERED_KEY: 3})],
+    ids=["not_counted_yet", "kind_that_never_covers"],
+)
+async def test_inspect_answers_no_covered_count_where_no_turn_counted_one(
+    monkeypatch: pytest.MonkeyPatch, kind: str, detail: dict[str, Any]
+) -> None:
+    src = KnowledgeSource(
+        ORG,
+        NS,
+        "mine",
+        kind,
+        "s1",
+        access=domain.MIRRORED_ACCESS,
+        credential_mode="connected",
+        owner_subject="ada@example.com",
+    )
+
+    async def mirror_detail(s: KnowledgeSource) -> dict[str, Any]:
+        return detail
+
+    monkeypatch.setattr(app, "_mirror_detail", mirror_detail)
+    output = KnowledgeSourceInspectOutput.model_construct(covered=None, overlaps=None)
+    await app._fill_overlaps(src, output, {}, details=True)
+    assert output.covered is None
+
+
 # ---- the CLI ----
 
 
@@ -247,8 +275,7 @@ def test_inspect_prints_covered_and_each_overlap(
 async def test_connection_list_sums_each_provider_s_covered_items(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.knowledge.app import connections
-    from server.knowledge.store import mirrors as mirrors_repo
+    from server.knowledge.app import connections, mirrors
 
     def mine(namespace: str, kind: str, sid: str, **kw: Any) -> KnowledgeSource:
         return KnowledgeSource(
@@ -278,7 +305,8 @@ async def test_connection_list_sums_each_provider_s_covered_items(
         return owned
 
     async def mirrors_of(org: str, namespaces: list[str], **_: Any) -> dict[str, str]:
-        return {f"acl-{ns}": ns for ns in namespaces}
+        # Namespace b has two live mirrors: its turns write under the first by name.
+        return {f"acl-{ns}": ns for ns in namespaces} | {"acl-z": "b"}
 
     async def read_states_of(org: str, keys: dict[Any, str]) -> dict[Any, dict[str, str]]:
         asked.append(sorted(keys))
@@ -287,7 +315,7 @@ async def test_connection_list_sums_each_provider_s_covered_items(
         }
 
     monkeypatch.setattr(store, "connected_sources", connected_sources)
-    monkeypatch.setattr(mirrors_repo, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(mirrors, "mirrors_of", mirrors_of)
     monkeypatch.setattr(store, "read_states_of", read_states_of)
     assert await connections._covered(ORG, "ada@example.com") == {"notion": 6, "linear": 2}
     assert asked == [[("acl-a", "n1"), ("acl-b", "l1"), ("acl-b", "n2")]]

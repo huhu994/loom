@@ -1456,27 +1456,27 @@ class CopySet(NamedTuple):
     suffix: str
 
 
-def _copy_addresses(side: str) -> str:
-    """A subquery of the distinct item addresses the copy set bound under `side` holds."""
-    return (
-        f"SELECT DISTINCT if(endsWith(source_uri, {{{side}_suffix:String}}), "
-        f"substring(source_uri, 1, length(source_uri) - length({{{side}_suffix:String}})), "
-        "source_uri) AS address FROM loom.documents FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{{side}_ns:String}} "
-        f"AND superseded_at IS NULL AND has(tags, {{{side}_tag:String}})"
-    )
-
-
-async def shared_items(org: str, a: CopySet, b: CopySet, *, ch: _CHClient | None = None) -> int:
-    """How many item addresses both copy sets hold a live copy of: one statement over the
-    two namespaces' rows, the text of neither read."""
+async def shared_items(
+    org: str, own: CopySet, other: CopySet, *, ch: _CHClient | None = None
+) -> int:
+    """How many item addresses both copy sets hold a live copy of: one statement, which
+    reads `other`'s rows only at the stored addresses `own`'s items would have there (the
+    table key's `source_uri`), so a small set counted against a large one reads the small
+    one's share of it; the text of neither is read."""
     row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n FROM ({_copy_addresses('a')}) AS a "
-        f"INNER JOIN ({_copy_addresses('b')}) AS b USING (address)",
+        "SELECT count() AS n FROM (SELECT DISTINCT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {other_ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {other_tag:String}) "
+        "AND source_uri IN (SELECT concat(address, {other_suffix:String}) FROM ("
+        "SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), "
+        "substring(source_uri, 1, length(source_uri) - length({own_suffix:String})), "
+        "source_uri) AS address FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {own_ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {own_tag:String}))))",
         params={
             "org": org,
-            **{"a_ns": a.namespace, "a_tag": a.tag, "a_suffix": a.suffix},
-            **{"b_ns": b.namespace, "b_tag": b.tag, "b_suffix": b.suffix},
+            **{"own_ns": own.namespace, "own_tag": own.tag, "own_suffix": own.suffix},
+            **{"other_ns": other.namespace, "other_tag": other.tag, "other_suffix": other.suffix},
         },
     )
     return int(row["n"]) if row else 0
