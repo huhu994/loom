@@ -129,7 +129,8 @@ def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
 
 async def _keep_tenant(src: KnowledgeSource, tenant: str) -> None:
     """Write `tenant` into the options of `src`'s row under the namespace's sources lease,
-    while the row is still the same active registration and holds none."""
+    while the row is still the same active registration, holds none, and holds the
+    credential `tenant` was asked with: a rotation during the turn keeps its own answer."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     async with source_ops.sources_lease(src.org, src.namespace):
@@ -140,6 +141,7 @@ async def _keep_tenant(src: KnowledgeSource, tenant: str) -> None:
             and current.active
             and current.source_id == src.source_id
             and not current.tenant_key
+            and (current.credential_enc, current.secret_enc) == (src.credential_enc, src.secret_enc)
         ):
             await source_store.insert_source(dataclasses.replace(current, tenant_key=tenant))
 

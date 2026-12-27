@@ -2998,15 +2998,18 @@ A group, domain or link share on a per-item copy admits no owner here, so such a
 stays the owner's own copy. A read that fails covers nothing that pass, and the owner
 keeps their copy. Every one of these reads is a decision read, sequential and with the
 query condition cache off. A covered item is not fetched, and the turn counts it in its
-sync state (`covered`). The copies of covered items the source stored are retired after
-its listing as items that left the source's scope (`scope_change`), a page at a time
-within the pass bound; a copy a legal hold keeps stays, and unread holds retire none, so
-the next pass decides it again. The check runs at every pass, so an item the central
-copy retires, or stops admitting the owner to, is stored again at the next pass. A turn
-decides the addresses of each listing page it holds, up to 500 at a time, before it
-handles them, in as few statements as a parameter carries for every central copy
-together: a page store's listing and a tracker's project documents. An address found
-otherwise, such as a page store's child page, is decided alone.
+sync state (`covered`). A covered page store page is still read for the child pages it
+holds, once a revision and at the cost of one of the pass bound, and is neither converted
+nor written, so a child page no central copy holds is stored all the same; the revision
+read is kept in the sync state (`covered_pages`). The copies of covered items the source
+stored are retired after its listing as items that left the source's scope
+(`scope_change`), a page at a time within the pass bound; a copy a legal hold keeps stays,
+and unread holds retire none, so the next pass decides it again. The check runs at every
+pass, so an item the central copy retires, or stops admitting the owner to, is stored
+again at the next pass. A turn decides the addresses of each listing page it holds, up to
+500 at a time, before it handles them, in as few statements as a parameter carries for
+every central copy together: a page store's listing and a tracker's project documents. An
+address found otherwise, such as a page store's child page, is decided alone.
 
 `knowledge.source.inspect` answers `covered` to the owner of a connected page store or
 tracker source once a turn counted it. The source card's Coverage section shows it as

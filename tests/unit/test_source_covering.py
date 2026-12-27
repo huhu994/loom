@@ -451,6 +451,30 @@ async def test_a_covered_item_is_never_fetched_and_its_stored_copy_is_left_to_re
     assert cover.covered == 1 and run.left == 5 and turn.unchanged == 0
 
 
+async def test_a_covered_item_s_own_read_costs_one_of_the_pass_bound() -> None:
+    reads: list[str] = []
+
+    async def fetch() -> str:
+        raise AssertionError("a covered item is not fetched")
+
+    async def read_covered() -> str:
+        reads.append("children")
+        return ""
+
+    uri = _uri("https://linear.app/acme/issue/a")
+    f = {"id": "page-a", "modifiedTime": "2026-11-30T00:00:00.000Z"}
+    run, turn, cover = _pass(left=1), source_sync.TurnResult(), _Covers()
+    with source_covering.bound(cover):  # type: ignore[arg-type]
+        assert await source_sync.sync_item(
+            PERSON, f, uri, None, run, turn, fetch, read_covered=read_covered
+        )
+        # The bound spent, the turn stops listing before the next read.
+        assert not await source_sync.sync_item(
+            PERSON, f, uri, None, run, turn, fetch, read_covered=read_covered
+        )
+    assert reads == ["children"] and run.left == 0 and turn.cut
+
+
 class _Retiring:
     """The holds and the page retirements `retire_left` reaches, faked."""
 

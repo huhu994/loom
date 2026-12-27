@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.knowledge.app import mirrors, overlap, source_covering
+from server.knowledge.app import mirrors, overlap, source_covering, source_sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import TurnResult
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -189,6 +189,44 @@ async def test_a_shared_source_learns_its_tenant_after_any_turn_that_ends_ok(
     await overlap.after_turn(unknown, {}, quiet, deadline=0.0)
     assert asked == ["lin_api_key"] and [s.tenant_key for s in world.inserted] == [TENANT]
     assert overlap.OVERLAPS_KEY not in quiet.kind_state and world.counted == []
+
+
+async def test_a_rotation_during_the_turn_keeps_its_own_tenant(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn writes the tenant its old credential reads into the row a
+    rotation gave a new one while the turn ran."""
+
+    async def tenant_id(kind: str, credential: Any, config: dict[str, Any]) -> str:
+        return "org-1"
+
+    async def credential_for(src: KnowledgeSource, *, deadline: float) -> str:
+        return "lin_api_key"
+
+    monkeypatch.setattr(source_covering, "tenant_id", tenant_id)
+    monkeypatch.setattr(source_ops, "credential_for", credential_for)
+    unknown = dataclasses.replace(WIKI, tenant_key="", credential_enc="sealed-old")
+    world.sources = [dataclasses.replace(unknown, credential_enc="sealed-new"), TEAMS]
+    await overlap.after_turn(unknown, {}, _turn(full=True), deadline=0.0)
+    assert world.inserted == []
+
+
+async def test_a_mirrored_turn_reads_its_mirror_row_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+
+    async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
+        reads.append(mirror)
+        return {"detail": json.dumps({"full_listed_at": "2026-12-01T00:00:00+00:00"})}
+
+    monkeypatch.setattr(source_sync, "mirror_state", mirror_state)
+    walked = _turn(mirror=MIRROR, kind_state={"full_listed_at": "2026-12-02T00:00:00+00:00"})
+    await overlap.after_turn(TEAMS, {}, walked, deadline=0.0)
+    assert walked.kind_state[overlap.OVERLAPS_KEY] == {"sid-docs": 7, "sid-ledger": 0}
+    # The unread record asks the same of the turn and reads the row no more.
+    assert await source_sync._ended_full_listing(TEAMS, {}, walked)
+    assert reads == [MIRROR]
 
 
 async def test_a_connected_source_counts_by_the_tenant_its_turn_kept(

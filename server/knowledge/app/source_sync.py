@@ -568,6 +568,9 @@ class TurnResult:
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
     # from the mirror's documents is written there (`_write_state`).
     mirror: str = ""
+    # That mirror's sync-state row as `_ended_full_listing` read it, once a turn: the
+    # overlap count and the unread record both ask it. Never stored.
+    mirror_row: dict[str, str] | None = None
     # The turn failed because the owner disconnected the worker account a copied source
     # reads through: the pass leaves it out of its tally (`PassResult.refused_orgs`).
     owner_revoked: bool = False
@@ -1880,16 +1883,19 @@ async def _ended_full_listing(
 ) -> bool:
     """`_ends_full_listing` against the row `_date_full_listings` tests, the one the turn's
     sync state is written to: the namespace row `state`, or a mirrored source's mirror
-    row, read only when a walk time decides it. A mirrored turn that knew no mirror
-    records no listing (`_write_mirrored_state`)."""
+    row, read only when a walk time decides it, and once a turn (`TurnResult.mirror_row`):
+    only the turn's own state write, after every ask, moves its `full_listed_at`. A
+    mirrored turn that knew no mirror records no listing (`_write_mirrored_state`)."""
     if not _mirrored(src):
         return _ends_full_listing(turn, json_object(state.get("detail", "")))
     if not turn.mirror:
         return False
     row: dict[str, str] = {}
     if not (turn.full and turn.complete) and turn.kind_state.get("full_listed_at"):
-        with sequential_reads():
-            row = await mirror_state(src, turn.mirror)
+        if turn.mirror_row is None:
+            with sequential_reads():
+                turn.mirror_row = await mirror_state(src, turn.mirror)
+        row = turn.mirror_row
     return _ends_full_listing(turn, json_object(row.get("detail", "")))
 
 
@@ -3186,13 +3192,17 @@ async def sync_item(
     refetch: bool = False,
     address_prefix: str = "https://",
     meta: ItemMeta | None = None,
+    read_covered: Callable[[], Awaitable[str]] | None = None,
 ) -> bool:
     """Handle one listed item (`f`: its `id` and its revision as `modifiedTime`) at
     address `uri`; False when the turn must stop listing. In order: an item with no
     address of its kind's form (`https://`, or `slack://` for a slack turn) is
     unconverted; in a connected turn, one a central copy covers for the source's owner
     (`source_covering.current`) is never fetched, and its stored copy is left to the
-    turn's retirement after its listing (`retire_left`); one whose stored copy has this
+    turn's retirement after its listing (`retire_left`); `read_covered`, a kind's own
+    read of such an item (a page's child pages), costs one of the pass bound as a fetch
+    does, is not sent once fetches stop, and answers `stop` when the turn must stop
+    listing; one whose stored copy has this
     revision and address is skipped (`unchanged_copy`); one a required regression suite
     holds at this revision, and has not released, is counted and skipped, with no fetch
     (`hold_for_checks`); one given up on this revision is unconverted; a new one past the
@@ -3232,7 +3242,12 @@ async def sync_item(
             turn.addresses_touched.add(prior["source_uri"])
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
-        return True
+        if read_covered is None:
+            return True
+        if _fetches_stopped(run, turn):
+            return False
+        run.left -= 1
+        return await read_covered() != "stop"
     unchanged = unchanged_copy(prior, revision, uri, refetch=refetch)
     if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
         return True  # never fetched, never written, none of the pass bound
