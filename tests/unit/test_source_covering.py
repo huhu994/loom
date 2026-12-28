@@ -5,8 +5,9 @@ items that copy admits its owner to, and an add of a registered tenant warns
 A defect these fail on: a copy covering an owner who does not read its namespace, or one
 a read withholds; a failed read that covers; a second central source of one namespace
 that hides the first's copies; a listing page decided an address at a time; an item
-the gate keeps out counted covered; and a covered copy retired outside the pass bound or
-past a legal hold."""
+the gate keeps out counted covered; a mirror readiness wait at the tenant read taken for
+an unread tenant; and a covered copy retired outside the pass bound or past a legal
+hold."""
 
 from __future__ import annotations
 
@@ -24,7 +25,9 @@ from server.auth import aliases, authz, sharing
 from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.app import (
     catalog_stats,
+    connected_accounts,
     copy_freshness,
+    mirror_readiness,
     mirrors,
     source_access,
     source_covering,
@@ -372,6 +375,20 @@ async def test_a_tracker_learns_its_tenant_with_the_token_its_turn_holds(
         )
     assert asked == ["token-1"] and cover.tenant == "linear:ws-1"
     assert await cover.covers(_uri("https://linear.app/acme/issue/A-1"))
+
+
+async def test_mirror_readiness_not_green_at_the_tenant_read_is_the_turn_s_wait(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def tenant_id(kind: str, credential: str, config: dict[str, Any]) -> str:
+        raise connected_accounts.NotServing()  # what the token's checkout raises
+
+    monkeypatch.setattr(source_covering, "tenant_id", tenant_id)
+    world.sources = [PERSON, dataclasses.replace(WIDE, tenant_key="linear:ws-1")]
+    cover = await source_covering.cover_for(PERSON, {})
+    assert cover is not None
+    with pytest.raises(mirror_readiness.NotServing):
+        await cover.prefetch([_uri("https://linear.app/acme/issue/A-1")], credential="token-1")
 
 
 async def test_a_tenant_not_yet_known_covers_nothing(

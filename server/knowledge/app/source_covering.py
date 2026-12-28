@@ -58,7 +58,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRegistration,
     KnowledgeSourceWarning,
 )
-from server.knowledge.app import copy_freshness, source_access
+from server.knowledge.app import copy_freshness, mirror_readiness, source_access
 from server.knowledge.domain import access_list
 from server.knowledge.domain.connected_accounts import source_matches
 from server.knowledge.domain.document_access import fresh
@@ -266,7 +266,8 @@ class Cover:
         owner's standing now (`_standing`), each read a decision read. The upstream is
         asked for a tenant not yet known only when the org registers a central source of
         the kind at all; none cover for a tenant still unknown, and none when the tenant
-        or the registrations do not read."""
+        or the registrations do not read. Mirror readiness that the token's checkout finds
+        not green raises `mirror_readiness.NotServing`, the turn's wait."""
         if self._centrals is not None:
             return
         self._centrals = []
@@ -282,6 +283,8 @@ class Cover:
                 if found and not self.tenant and credential:
                     self.tenant = key_of(kind, await tenant_id(kind, credential, self.src.config))
                 found = [s for s in found if self.tenant and s.tenant_key == self.tenant]
+            except mirror_readiness.NotServing:
+                raise  # a wait for mirror readiness, which the token's checkout read
             except Exception as e:  # noqa: BLE001 — an unread tenant covers nothing this pass
                 log.warning(
                     "source %s: tenant unread, nothing covered: %s",
