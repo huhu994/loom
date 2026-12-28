@@ -24730,10 +24730,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      such turn exists while N-1 serves. N-1 ignores `per_item_outcome` on
      `conversation.append`, `conversation.import` and `conversation.save_message` and
      names it in `ignored_args`, and stores the turn in its thread's namespace for every
-     reader of the thread. A rollback below migration 496 is refused by `loom doctor
-     --rollback-to` while a turn carries a label set (`rollback_conversation_turns`).
-     `tests/unit/test_conversation_turn_labels.py` and `tests/unit/test_doctor_rollback.py`
-     check N's side; the mixed-version gate does not check this rule.
+     reader of the thread. A rollback below migration 496 is refused by
+     `loom doctor --rollback-to` while a turn carries a label set
+     (`rollback_conversation_turns`). `tests/unit/test_conversation_turn_labels.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
